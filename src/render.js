@@ -10,7 +10,7 @@ function esc(s) {
 const CSS = `
 :root{
   --ink:#18181b; --ink-2:#38383d; --ink-3:#6b6a70; --line:#e6e4dd; --line-strong:#d6d3ca;
-  --canvas:#f4f3ef; --bg:#ffffff; --bg-soft:#faf9f6; --bg-tint:#f2f0ea;
+  --canvas:#eeece5; --bg:#ffffff; --bg-soft:#faf9f5; --bg-tint:#f2efe8;
   --brand:#b42318; --link:#912018; --code-bg:#faf9f6; --code-line:#e6e4dd;
   --sans:"Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI","PingFang SC",sans-serif;
   --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","Noto Sans SC",serif;
@@ -78,8 +78,8 @@ body{
 
 /* —— 表格（支持宽表横向滚动、斑马纹、表头浅底与悬停高亮） —— */
 .af-table-wrap{margin:1.6em 0;overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.af-body .af-table{width:100%;border-collapse:collapse;margin:0;font-size:13.5px;line-height:1.6;display:table}
-.af-body .af-table th,.af-body .af-table td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+.af-body .af-table{width:100%;min-width:560px;border-collapse:collapse;margin:0;font-size:13px;line-height:1.6;display:table;word-break:normal;overflow-wrap:break-word}
+.af-body .af-table th,.af-body .af-table td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
 .af-body .af-table th:last-child,.af-body .af-table td:last-child{border-right:0}
 .af-body .af-table tbody tr:last-child td{border-bottom:0}
 .af-body .af-table thead th{background:var(--bg-soft);border-bottom:1px solid var(--line-strong);font-weight:600;color:var(--ink);white-space:nowrap}
@@ -122,7 +122,7 @@ body{
   .af-body img{break-inside:avoid;page-break-inside:avoid;max-height:21cm;border:1px solid #eee}
   .af-body figure,.af-body blockquote{break-inside:avoid;page-break-inside:avoid}
   .af-table-wrap{border-radius:0;overflow:visible}
-  .af-body .af-table{font-size:12px;break-inside:auto}
+  .af-body .af-table{min-width:0;font-size:12px;break-inside:auto}
   .af-body .af-table thead{display:table-header-group}
   .af-body .af-table tr{break-inside:avoid}
   .af-body pre.code-block{break-inside:avoid;page-break-inside:avoid;border-radius:6px}

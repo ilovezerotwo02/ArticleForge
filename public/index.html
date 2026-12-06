@@ -69,25 +69,27 @@
         </button>
       </div>
     </div>
-    <div class="url-box">
-      <input id="urlInput" type="text" placeholder="文章链接" spellcheck="false">
-      <button class="btn primary" id="fetchBtn">抓取</button>
-    </div>
-    <div class="url-actions">
-      <label class="mini-check"><input type="checkbox" id="forceRender">使用浏览器渲染（适用于动态页面）</label>
-      <div class="upload-btns">
-        <button class="link-btn" id="uploadBtn" title="选择一个或多个 DOCX / MD / PDF / TXT / HTML 文件">
-          <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 17v3h16v-3"/></svg>
-          上传文件
-        </button>
-        <button class="link-btn" id="uploadFolderBtn" title="选择文件夹，自动递归导入其中的 DOCX / MD / PDF 等文档">
-          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          上传文件夹
-        </button>
-        <span class="upload-fmt">DOCX / MD / PDF</span>
+    <div class="intake-box">
+      <div class="url-box">
+        <input id="urlInput" type="text" placeholder="粘贴文章链接或拖入文件" spellcheck="false">
+        <button class="btn primary" id="fetchBtn">抓取</button>
       </div>
-      <input type="file" id="fileInput" multiple accept=".docx,.md,.markdown,.mdown,.pdf,.txt,.html,.htm" hidden>
-      <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
+      <div class="url-actions">
+        <label class="mini-check"><input type="checkbox" id="forceRender">使用浏览器渲染（动态页面）</label>
+        <div class="upload-btns">
+          <button class="link-btn" id="uploadBtn" title="选择一个或多个 DOCX / MD / PDF / TXT / HTML 文件">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 17v3h16v-3"/></svg>
+            上传文件
+          </button>
+          <button class="link-btn" id="uploadFolderBtn" title="选择文件夹，自动递归导入其中的 DOCX / MD / PDF 等文档">
+            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            上传文件夹
+          </button>
+        </div>
+        <div class="upload-sub">支持 DOCX · MD · PDF · TXT · HTML</div>
+        <input type="file" id="fileInput" multiple accept=".docx,.md,.markdown,.mdown,.pdf,.txt,.html,.htm" hidden>
+        <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
+      </div>
     </div>
     <div class="list-search">
       <input id="libFilter" type="text" placeholder="筛选">
@@ -346,7 +348,10 @@
       </button>
     </div>
     <div class="ai-foot">
-      <button class="ghost-btn" id="organizeBtn">整理并写入知识库</button>
+      <button class="ghost-btn" id="organizeBtn">
+        <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/></svg>
+        整理并写入知识库
+      </button>
       <span class="ai-hint" id="aiHint">未打开文章</span>
     </div>
   </aside>

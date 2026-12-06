@@ -375,7 +375,7 @@ function renderLibrary() {
       return `<div class="article-item ${state.current?.id === a.id ? 'active' : ''}" data-id="${a.id}">
         <div class="t">${esc(a.title)}</div>
         <div class="m">
-          <span class="badge ${a.source === 'wechat' ? 'wx' : a.source === 'upload' ? 'up' : ''}">${
+          <span class="badge ${a.source === 'wechat' ? 'wx' : a.source === 'upload' ? `up k-${esc((a.sourceKind || 'file').toLowerCase())}` : 'web'}">${
         a.source === 'wechat' ? '公众号' : a.source === 'upload' ? (a.sourceKind || '文件').toUpperCase() : '网页'
       }</span>
           <span>${Number(a.words || 0).toLocaleString('en-US')} 字</span>
@@ -1656,12 +1656,20 @@ function renderChat() {
   const box = $('#chat');
   if (!state.chat.length) {
     const t = chatTarget();
-    box.innerHTML = `<div class="msg assistant">
-      <div class="who">阅读助手</div>
-      <div class="bubble"><p>${t ? `当前${t.kind === 'kb' ? '笔记' : '文章'}：${t.name ? `「${esc(t.name)}」` : ''}` : '打开一篇文章或知识库笔记后，可在此提问'}</p>
-      <ul><li>选中正文文字，可添加到对话或直接提问，右键菜单同样可用</li>
-      <li>可询问文中的命令、原理与细节</li>
-      <li>可将要点整理后写入知识库</li></ul></div></div>`;
+    box.innerHTML = `<div class="chat-welcome">
+      <div class="cw-head">
+        <span class="cw-mark"></span>
+        <div>
+          <div class="cw-title">${t ? (t.kind === 'kb' ? '正在阅读知识库笔记' : '正在阅读文章') : '阅读与知识整理助手'}</div>
+          <div class="cw-sub">${t && t.name ? esc(t.name) : '在左侧打开任意文章或知识库笔记后即可提问'}</div>
+        </div>
+      </div>
+      <div class="cw-tips">
+        <div class="cw-tip"><b>划词提问</b><span>选中正文片段即可添加到对话，右键菜单同样可用</span></div>
+        <div class="cw-tip"><b>拆解细节</b><span>解析文中的漏洞原理、命令参数、表格数据与关键步骤</span></div>
+        <div class="cw-tip"><b>沉淀归档</b><span>一键提炼结构化笔记并写入你的本地知识库</span></div>
+      </div>
+    </div>`;
     return;
   }
   box.innerHTML = state.chat
@@ -3858,6 +3866,7 @@ async function init() {
     toast(e.message, 'err');
   }
   // 便签是全窗口浮层：启动就加载，重启后不用先点「待办」也能看到
+  renderChat();
   loadTodos();
   await loadLibrary();
   autoGrow($('#composer'));

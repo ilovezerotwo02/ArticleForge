@@ -333,9 +333,10 @@ function renderLibrary() {
   badge.hidden = !state.articles.length;
   badge.innerHTML = `未完成 <b class="${todoCount ? 'n' : ''}">${todoCount}</b>`;
   badge.classList.toggle('on', state.tagFilter === '未完成');
+  badge.title = state.tagFilter === '未完成' ? '再次点击返回全部文章' : '点一下只看标记了「未完成」的文章';
 
-  // 标签筛选栏：常驻显示。内置状态标签（未完成/进行中/已完成/重要）排在前面，
-  // 没用过的置灰 —— 不用先打标签也能一眼看到「点这里看未完成的事」
+  // 标签筛选栏：常驻显示。「全部」排在最前，方便随时取消筛选返回；
+  // 内置状态标签（未完成/进行中/已完成/重要）紧随其后，没用过的置灰
   const counts = new Map();
   for (const a of state.articles) for (const t of a.userTags || []) counts.set(t, (counts.get(t) || 0) + 1);
   const orderedTags = [
@@ -346,10 +347,14 @@ function renderLibrary() {
   tagBar.hidden = !state.articles.length;
   tagBar.innerHTML =
     '<span class="tag-filter-label">标签</span>' +
+    `<button class="tag-chip all ${!state.tagFilter ? 'on' : ''}" data-tag="" title="显示全部文章">全部<i>${state.articles.length}</i></button>` +
     orderedTags
       .map((t) => {
         const c = counts.get(t) || 0;
-        return `<button class="tag-chip ${state.tagFilter === t ? 'on' : ''}${t === '未完成' ? ' todo' : ''}${c ? '' : ' zero'}" data-tag="${esc(t)}" title="点击只看「${esc(t)}」的内容">${esc(t)}<i>${c}</i></button>`;
+        const active = state.tagFilter === t;
+        return `<button class="tag-chip ${active ? 'on' : ''}${t === '未完成' ? ' todo' : ''}${c ? '' : ' zero'}" data-tag="${esc(t)}" title="${
+          active ? '点击取消筛选，返回全部' : `点击只看「${esc(t)}」的内容`
+        }">${esc(t)}<i>${c}</i></button>`;
       })
       .join('');
 
@@ -357,9 +362,9 @@ function renderLibrary() {
   if (!list.length) {
     box.innerHTML = `<div class="skeleton">${
       !state.articles.length
-        ? '还没有内容，粘贴链接或上传文件开始'
+        ? '还没有内容，粘贴链接或上传文件 / 文件夹开始'
         : state.tagFilter
-        ? `「${esc(state.tagFilter)}」下还没有内容；点文章条目上的「＋标签」可以把文章标记进来`
+        ? `「${esc(state.tagFilter)}」下还没有内容；点文章条目上的「加标签」可以把文章标记进来<div style="margin-top:10px"><button class="btn sm" data-clear-tag>返回全部文章</button></div>`
         : '没有匹配的文章'
     }</div>`;
     return;
@@ -938,23 +943,173 @@ async function doFetch(titleHint = '') {
   }
 }
 
-async function doUpload(files) {
-  if (!files?.length) return;
-  const fd = new FormData();
-  [...files].forEach((f) => fd.append('files', f));
-  toast(`正在解析 ${files.length} 个文件…`, 'info');
+const UPLOAD_DOC_RE = /\.(docx|md|markdown|mdown|pdf|txt|html|htm)$/i;
+const UPLOAD_SKIP_SEG = new Set(['node_modules', '__MACOSX']);
+
+function isIgnoredFolderFile(relPath) {
+  const segs = String(relPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!segs.length) return true;
+  if (segs.some((s) => s.startsWith('.') || UPLOAD_SKIP_SEG.has(s))) return true;
+  if (segs[segs.length - 1].startsWith('~$')) return true;
+  return false;
+}
+
+/** 递归读取拖入的文件和文件夹（支持多层子目录） */
+async function collectDroppedFiles(dataTransfer) {
+  const items = [...(dataTransfer?.items || [])];
+  if (!items.length || typeof items[0].webkitGetAsEntry !== 'function') {
+    return { files: [...(dataTransfer?.files || [])], hasDir: false };
+  }
+  const files = [];
+  let hasDir = false;
+  const readDir = (reader) =>
+    new Promise((resolve) => {
+      const all = [];
+      const next = () =>
+        reader.readEntries(
+          (batch) => {
+            if (!batch.length) return resolve(all);
+            all.push(...batch);
+            next();
+          },
+          () => resolve(all)
+        );
+      next();
+    });
+  const walk = async (entry, prefix = '') => {
+    if (!entry) return;
+    if (entry.isFile) {
+      await new Promise((resolve) => {
+        entry.file(
+          (f) => {
+            const rel = prefix ? `${prefix}/${f.name}` : f.name;
+            try {
+              Object.defineProperty(f, '_relPath', { value: rel, configurable: true });
+            } catch {}
+            files.push(f);
+            resolve();
+          },
+          () => resolve()
+        );
+      });
+    } else if (entry.isDirectory) {
+      hasDir = true;
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (isIgnoredFolderFile(nextPrefix)) return;
+      const entries = await readDir(entry.createReader());
+      for (const child of entries) await walk(child, nextPrefix);
+    }
+  };
+  for (const it of items) {
+    if (it.kind !== 'file') continue;
+    const entry = it.webkitGetAsEntry();
+    if (entry) await walk(entry);
+  }
+  return { files, hasDir };
+}
+
+async function doUpload(files, { fromFolder = false } = {}) {
+  let list = [...(files || [])];
+  if (!list.length) return;
+  let skipped = 0;
+  if (fromFolder) {
+    const filtered = [];
+    for (const f of list) {
+      const rel = f._relPath || f.webkitRelativePath || f.name;
+      if (isIgnoredFolderFile(rel) || !UPLOAD_DOC_RE.test(f.name)) {
+        skipped++;
+        continue;
+      }
+      filtered.push(f);
+    }
+    filtered.sort((a, b) =>
+      (a._relPath || a.webkitRelativePath || a.name).localeCompare(b._relPath || b.webkitRelativePath || b.name, 'zh-CN')
+    );
+    list = filtered;
+    if (!list.length) {
+      toast('所选文件夹中没有可导入的 DOCX / MD / PDF / TXT / HTML 文件', 'err', 4500);
+      $('#fileInput').value = '';
+      if ($('#folderInput')) $('#folderInput').value = '';
+      return;
+    }
+  }
+
+  const BATCH = 8;
+  const total = list.length;
+  const allSaved = [];
+  const allErrors = [];
   try {
-    const res = await fetch('/api/upload', { method: 'POST', body: fd });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || '上传失败');
-    await loadLibrary();
-    if (data.articles?.[0]) await openArticle(data.articles[0].id);
-    toast(`已导入 ${data.articles.length} 个文件`, 'ok');
-    if (data.errors?.length) toast(data.errors.join('；'), 'err', 6000);
+    for (let i = 0; i < total; i += BATCH) {
+      const chunk = list.slice(i, i + BATCH);
+      const fd = new FormData();
+      chunk.forEach((f) => fd.append('files', f));
+      fd.append('paths', JSON.stringify(chunk.map((f) => f._relPath || f.webkitRelativePath || f.name)));
+      const progressText =
+        total > BATCH
+          ? `正在导入${fromFolder ? '文件夹' : ''}（${Math.min(i + chunk.length, total)} / ${total}）…`
+          : `正在解析 ${total} 个文件…`;
+      toast(progressText, 'info');
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '上传失败');
+      if (data.articles?.length) allSaved.push(...data.articles);
+      if (data.errors?.length) allErrors.push(...data.errors);
+    }
+    if (allSaved.length) {
+      await loadLibrary();
+      await openArticle(allSaved[0].id);
+      toast(
+        `已导入 ${allSaved.length} 个文件${skipped ? `（已自动跳过 ${skipped} 个非文档文件）` : ''}`,
+        'ok'
+      );
+    }
+    if (allErrors.length) {
+      const msg =
+        allErrors.length > 3
+          ? `${allErrors.slice(0, 3).join('；')} 等共 ${allErrors.length} 个文件导入失败`
+          : allErrors.join('；');
+      toast(msg, 'err', 6000);
+    }
   } catch (e) {
+    if (allSaved.length) await loadLibrary();
     toast(e.message, 'err', 6000);
   }
   $('#fileInput').value = '';
+  if ($('#folderInput')) $('#folderInput').value = '';
+}
+
+function bindListDrop() {
+  const pane = $('#listPane');
+  if (!pane) return;
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const clear = () => {
+    depth = 0;
+    pane.classList.remove('drop-over');
+  };
+  pane.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    pane.classList.add('drop-over');
+  });
+  pane.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    pane.classList.add('drop-over');
+  });
+  pane.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    if (--depth <= 0) clear();
+  });
+  pane.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    clear();
+    const { files, hasDir } = await collectDroppedFiles(e.dataTransfer);
+    if (files.length) doUpload(files, { fromFolder: hasDir });
+  });
 }
 
 /* ---------------- 导出 ---------------- */
@@ -2029,10 +2184,15 @@ function kbTreeOpen() {
 function applyKbTree() {
   const open = kbTreeOpen();
   $('#kbBrowserBox')?.classList.toggle('no-tree', !open);
-  $$('.kb-tree-btn').forEach((b) => {
-    b.classList.toggle('on', open);
-    b.title = open ? '收起左侧目录' : '展开左侧目录';
-  });
+  if (state.view === 'knowledge') {
+    const lt = $('#tbListToggle');
+    if (lt) {
+      lt.hidden = false;
+      lt.classList.toggle('on', open);
+      lt.classList.toggle('off', !open);
+      lt.title = open ? '收起知识库目录' : '展开知识库目录';
+    }
+  }
 }
 
 function toggleKbTree() {
@@ -2148,8 +2308,6 @@ async function openKbNote(p) {
     reader.innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
   }
 }
-
-const KB_TREE_ICON = '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>';
 
 /* ---------- Obsidian 式编辑：Vditor 即时渲染（边写边渲染），自动保存 ---------- */
 
@@ -2311,7 +2469,6 @@ function renderKbReader() {
   reader.classList.toggle('editing', editing);
   const head = `
     <div class="kb-reader-head">
-      <button class="btn sm kb-tree-btn" title="收起 / 展开左侧目录">${KB_TREE_ICON}</button>
       <div class="kb-reader-info">
         <div class="kb-reader-title">${esc(note.name)}${editing ? ' <span class="kb-save-state" id="kbSaveState">加载编辑器…</span>' : ''}</div>
         <div class="kb-reader-meta">${esc(note.path)} · ${note.mtime ? new Date(note.mtime).toLocaleString('zh-CN') : ''} · ${fmtSize(note.size)}</div>
@@ -2389,7 +2546,6 @@ function renderKbReader() {
     };
     buildKbToc(reader);
   }
-  reader.querySelector('.kb-reader-head .kb-tree-btn').onclick = toggleKbTree;
   applyKbTree();
 }
 
@@ -3229,11 +3385,22 @@ function applyGrid() {
   cols.push('minmax(0, 1fr)');
   if (showAi) cols.push('372px');
   document.querySelector('.app').style.gridTemplateColumns = cols.join(' ');
-  // 顶栏的两个收起按钮：亮色 = 展开中，灰色 = 已收起
+  // 顶栏的两个收起按钮：左侧按当前页面控制（转换页=资料库栏，知识库页=目录树，其它页隐藏）
   const lt = $('#tbListToggle');
-  lt.classList.toggle('on', showList);
-  lt.classList.toggle('off', !showList);
-  lt.title = state.view !== 'convert' ? '打开资料库栏（回到转换页）' : showList ? '收起左侧资料库栏' : '展开左侧资料库栏';
+  if (state.view === 'convert') {
+    lt.hidden = false;
+    lt.classList.toggle('on', showList);
+    lt.classList.toggle('off', !showList);
+    lt.title = showList ? '收起左侧资料库栏' : '展开左侧资料库栏';
+  } else if (state.view === 'knowledge') {
+    const kbOpen = kbTreeOpen();
+    lt.hidden = false;
+    lt.classList.toggle('on', kbOpen);
+    lt.classList.toggle('off', !kbOpen);
+    lt.title = kbOpen ? '收起知识库目录' : '展开知识库目录';
+  } else {
+    lt.hidden = true;
+  }
   const at = $('#tbAiToggle');
   at.classList.toggle('on', showAi);
   at.classList.toggle('off', !showAi);
@@ -3308,13 +3475,17 @@ function bind() {
   });
   $('#uploadBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = (e) => doUpload(e.target.files);
+  $('#uploadFolderBtn').onclick = () => $('#folderInput').click();
+  $('#folderInput').onchange = (e) => doUpload(e.target.files, { fromFolder: true });
+  bindListDrop();
   $('#refreshLib').onclick = loadLibrary;
   $('#libFilter').oninput = renderLibrary;
 
   $('#tagFilterBar').onclick = (e) => {
     const b = e.target.closest('[data-tag]');
     if (!b) return;
-    state.tagFilter = state.tagFilter === b.dataset.tag ? '' : b.dataset.tag;
+    const tag = b.dataset.tag || '';
+    state.tagFilter = !tag || state.tagFilter === tag ? '' : tag;
     renderLibrary();
   };
 
@@ -3324,6 +3495,11 @@ function bind() {
   };
 
   $('#articleList').onclick = async (e) => {
+    if (e.target.closest('[data-clear-tag]')) {
+      state.tagFilter = '';
+      renderLibrary();
+      return;
+    }
     const tagEdit = e.target.closest('[data-tagedit]');
     if (tagEdit) {
       e.stopPropagation();
@@ -3475,14 +3651,11 @@ function bind() {
 
   // 顶栏：两侧面板收起 / 展开、待办、菜单
   $('#tbListToggle').onclick = () => {
-    if (state.view !== 'convert') {
-      // 其它页面没有资料库栏：点它就回到转换页并展开
-      state.panels.list = true;
-      try {
-        localStorage.setItem('afPanels', JSON.stringify(state.panels));
-      } catch {}
-      return switchView('convert');
+    if (state.view === 'knowledge') {
+      toggleKbTree();
+      return;
     }
+    if (state.view !== 'convert') return;
     togglePanel('list');
   };
   $('#tbAiToggle').onclick = () => togglePanel('ai');
@@ -3559,7 +3732,6 @@ function bind() {
   };
 
   $('#kbRefreshBtn').onclick = () => loadKbBrowser({ keep: true });
-  $('#kbTreeBtn').onclick = toggleKbTree;
   $('#kbImportBtn').onclick = () => $('#kbImportInput').click();
   $('#kbImportInput').onchange = (e) => {
     kbImport(e.target.files, kbBrowser.note?.dir || '');

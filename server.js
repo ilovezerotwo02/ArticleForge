@@ -38,7 +38,7 @@ app.use('/vendor/katex', express.static(path.join(PUBLIC, 'vendor/katex')));
 app.use('/vendor/vditor', express.static(path.join(PUBLIC, 'vendor/vditor'), { maxAge: '7d' }));
 app.use('/exports', express.static(EXPORTS, { maxAge: '1h' }));
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 50 } });
 const kbUploadAsset = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 10 } });
 
 const ok = (res, data) => res.json({ ok: true, ...data });
@@ -55,7 +55,7 @@ app.get('/api/status', (req, res) => {
     counts: { articles: listArticles().length, watches: watchStore.list().length },
     presets: Object.entries(FORMAT_PRESETS).map(([key, v]) => ({ key, ...v })),
     ui: s.ui || {},
-    version: '1.1.2',
+    version: '1.1.3',
   });
 });
 
@@ -243,22 +243,36 @@ app.post('/api/peek/:id/save', (req, res) => {
   ok(res, { article: publicArticle(a) });
 });
 
-app.post('/api/upload', upload.array('files', 10), async (req, res) => {
+app.post('/api/upload', (req, res, next) => {
+  upload.array('files', 50)(req, res, (err) => {
+    if (err) return fail(res, err, 400);
+    next();
+  });
+}, async (req, res) => {
   const files = req.files || [];
   if (!files.length) return fail(res, new Error('没有收到文件'));
+  let relPaths = [];
+  try {
+    if (req.body?.paths) relPaths = JSON.parse(req.body.paths);
+  } catch {}
   const saved = [];
   const errors = [];
-  for (const f of files) {
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const filename =
+      typeof relPaths[i] === 'string' && relPaths[i].trim()
+        ? relPaths[i].trim()
+        : Buffer.from(f.originalname, 'latin1').toString('utf8');
     try {
       const article = await ingestFile({
         buffer: f.buffer,
-        filename: Buffer.from(f.originalname, 'latin1').toString('utf8'),
+        filename,
         mimetype: f.mimetype,
       });
       saveArticle(article);
       saved.push(publicArticle(article));
     } catch (e) {
-      errors.push(`${f.originalname}: ${e.message}`);
+      errors.push(`${filename}: ${e.message}`);
     }
   }
   emit('library:update', { count: saved.length });

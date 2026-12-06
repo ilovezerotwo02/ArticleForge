@@ -75,11 +75,19 @@
     </div>
     <div class="url-actions">
       <label class="mini-check"><input type="checkbox" id="forceRender">使用浏览器渲染（适用于动态页面）</label>
-      <button class="link-btn" id="uploadBtn">
-        <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 17v3h16v-3"/></svg>
-        上传 DOCX / MD / PDF
-      </button>
-      <input type="file" id="fileInput" multiple accept=".docx,.md,.markdown,.pdf,.txt,.html" hidden>
+      <div class="upload-btns">
+        <button class="link-btn" id="uploadBtn" title="选择一个或多个 DOCX / MD / PDF / TXT / HTML 文件">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 17v3h16v-3"/></svg>
+          上传文件
+        </button>
+        <button class="link-btn" id="uploadFolderBtn" title="选择文件夹，自动递归导入其中的 DOCX / MD / PDF 等文档">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          上传文件夹
+        </button>
+        <span class="upload-fmt">DOCX / MD / PDF</span>
+      </div>
+      <input type="file" id="fileInput" multiple accept=".docx,.md,.markdown,.mdown,.pdf,.txt,.html,.htm" hidden>
+      <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
     </div>
     <div class="list-search">
       <input id="libFilter" type="text" placeholder="筛选">
@@ -134,9 +142,9 @@
           <div class="es-code"><span>$</span> vol -f memdump.raw windows.info</div>
         </div>
         <h2>还没有打开文章</h2>
-        <p>在左侧粘贴微信公众号或网页文章链接，或上传 DOCX、Markdown、PDF。正文会按原有层级重新排版，代码块与图片完整保留</p>
+        <p>在左侧粘贴微信公众号或网页文章链接，或上传 DOCX、Markdown、PDF 文件或文件夹。正文会按原有层级重新排版，代码块与图片完整保留</p>
         <div class="empty-steps">
-          <div><b>01</b>粘贴链接或上传文件</div>
+          <div><b>01</b>粘贴链接或上传文件 / 文件夹</div>
           <div><b>02</b>阅读、划词提问、导出 PDF / DOCX / MD</div>
           <div><b>03</b>整理要点，写入知识库</div>
         </div>
@@ -276,9 +284,6 @@
     <section class="view" id="viewKnowledge" hidden>
       <div class="card kb-card">
         <div class="kb-toolbar">
-          <button class="btn sm kb-tree-btn on" id="kbTreeBtn" title="收起 / 展开左侧目录">
-            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg> 目录
-          </button>
           <input id="kbNoteFilter" type="text" placeholder="筛选笔记名 / 目录…">
           <span class="hint" id="kbBrowserHint" style="margin:0"></span>
           <button class="btn sm" id="kbImportBtn" title="选择文件导入到当前目录（也可以直接把文件拖进来）">导入文件</button>

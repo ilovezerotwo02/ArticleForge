@@ -1757,6 +1757,60 @@ body.has-bg .rail-btn.active { background: var(--spine-active); }
   border-left: 3px solid var(--brand); border-radius: 0 6px 6px 0;
 }
 
+/* 资料库文件夹分组（支持折叠与直接删除） */
+.lib-folder { margin-bottom: 6px; }
+.lib-folder-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 8px; border-radius: 8px; cursor: pointer;
+  color: var(--ink); font-size: 13.5px; font-weight: 600;
+  transition: background-color .14s var(--ease);
+  position: relative;
+}
+.lib-folder-head:hover { background: var(--raised); }
+.lib-folder-head .lf-tw {
+  width: 13px; height: 13px; flex: 0 0 13px; color: var(--ink-4);
+  transform: rotate(90deg); transition: transform .15s var(--ease);
+}
+.lib-folder.collapsed > .lib-folder-head .lf-tw { transform: rotate(0deg); }
+.lib-folder.collapsed > .lib-folder-kids { display: none; }
+.lib-folder-head .lf-ico { width: 16px; height: 16px; flex: 0 0 16px; color: var(--ink-3); }
+.lib-folder-head .lf-name {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lib-folder-head .lf-cnt {
+  font: 400 11px/1 var(--font-mono); color: var(--ink-4);
+  background: var(--raised); padding: 2px 6px; border-radius: 99px;
+}
+.lib-folder-head .lf-del {
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-4); font-size: 15px; line-height: 1;
+  display: grid; place-items: center; opacity: 0;
+  transition: opacity .14s var(--ease), background-color .14s var(--ease), color .14s var(--ease);
+}
+.lib-folder-head:hover .lf-del { opacity: 1; }
+.lib-folder-head .lf-del:hover { background: #fbeae8; color: var(--brand); }
+.lib-folder-kids {
+  margin-left: 14px; padding-left: 10px;
+  border-left: 1px solid var(--line);
+  margin-top: 2px;
+}
+.article-item.nested { padding: 8px 10px; }
+.article-item.nested .t {
+  display: flex; align-items: flex-start; gap: 7px; font-weight: 500;
+}
+.article-item.nested .t-txt {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.item-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; margin-top: 6px;
+  background: #10b981;
+}
+.item-dot.k-pdf { background: #c93428; }
+.item-dot.k-docx { background: #2563eb; }
+.item-dot.k-md { background: #10b981; }
+.item-dot.wx { background: #16a34a; }
+.item-dot.web { background: #71717a; }
+
 .result, .watch-card, .card {
   box-shadow: 0 1px 3px rgba(24, 24, 27, .04);
   transition: border-color .15s var(--ease), box-shadow .15s var(--ease);

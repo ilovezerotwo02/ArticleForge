@@ -7,7 +7,7 @@ import {
   PUBLIC, MEDIA, EXPORTS, DATA, ROOT, settings, saveSettings, findBrowser,
 } from './src/config.js';
 import {
-  listArticles, getArticle, saveArticle, deleteArticle, addSseClient, emit, chatStore, watchStore, todoStore, hashId, annotStore,
+  listArticles, getArticle, saveArticle, deleteArticle, deleteFolder, addSseClient, emit, chatStore, watchStore, todoStore, hashId, annotStore,
 } from './src/store.js';
 import { buildArticle } from './src/extract.js';
 import { ingestFile } from './src/ingest.js';
@@ -38,7 +38,7 @@ app.use('/vendor/katex', express.static(path.join(PUBLIC, 'vendor/katex')));
 app.use('/vendor/vditor', express.static(path.join(PUBLIC, 'vendor/vditor'), { maxAge: '7d' }));
 app.use('/exports', express.static(EXPORTS, { maxAge: '1h' }));
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 50 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 120 } });
 const kbUploadAsset = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 10 } });
 
 const ok = (res, data) => res.json({ ok: true, ...data });
@@ -55,7 +55,7 @@ app.get('/api/status', (req, res) => {
     counts: { articles: listArticles().length, watches: watchStore.list().length },
     presets: Object.entries(FORMAT_PRESETS).map(([key, v]) => ({ key, ...v })),
     ui: s.ui || {},
-    version: '1.1.4',
+    version: '1.1.5',
   });
 });
 
@@ -243,18 +243,36 @@ app.post('/api/peek/:id/save', (req, res) => {
   ok(res, { article: publicArticle(a) });
 });
 
+const ASSET_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp' };
+
 app.post('/api/upload', (req, res, next) => {
-  upload.array('files', 50)(req, res, (err) => {
+  upload.fields([{ name: 'files', maxCount: 50 }, { name: 'assets', maxCount: 80 }])(req, res, (err) => {
     if (err) return fail(res, err, 400);
     next();
   });
 }, async (req, res) => {
-  const files = req.files || [];
+  const files = req.files?.files || [];
+  const assetFiles = req.files?.assets || [];
   if (!files.length) return fail(res, new Error('没有收到文件'));
   let relPaths = [];
+  let assetPaths = [];
   try {
     if (req.body?.paths) relPaths = JSON.parse(req.body.paths);
   } catch {}
+  try {
+    if (req.body?.assetPaths) assetPaths = JSON.parse(req.body.assetPaths);
+  } catch {}
+  const folderAssets = new Map();
+  for (let i = 0; i < assetFiles.length; i++) {
+    const af = assetFiles[i];
+    const ap =
+      typeof assetPaths[i] === 'string' && assetPaths[i].trim()
+        ? assetPaths[i].trim().replace(/\\/g, '/').replace(/^\/+/, '')
+        : Buffer.from(af.originalname, 'latin1').toString('utf8');
+    const ext = path.extname(ap).toLowerCase();
+    const mime = ASSET_MIME[ext] || af.mimetype || 'image/png';
+    folderAssets.set(ap, `data:${mime};base64,${af.buffer.toString('base64')}`);
+  }
   const saved = [];
   const errors = [];
   for (let i = 0; i < files.length; i++) {
@@ -268,6 +286,7 @@ app.post('/api/upload', (req, res, next) => {
         buffer: f.buffer,
         filename,
         mimetype: f.mimetype,
+        folderAssets: folderAssets.size ? folderAssets : null,
       });
       saveArticle(article);
       saved.push(publicArticle(article));
@@ -282,6 +301,7 @@ app.post('/api/upload', (req, res, next) => {
 function publicArticle(a) {
   return {
     id: a.id, title: a.title, url: a.url, finalUrl: a.finalUrl, source: a.source, sourceKind: a.sourceKind,
+    folder: a.folder || '',
     account: a.account, author: a.author, publishedAt: a.publishedAt, cover: a.cover, words: a.words,
     assets: a.assets?.length || 0, outline: a.outline, tags: a.tags, userTags: a.userTags || [], summary: a.summary,
     createdAt: a.createdAt, headingCount: a.headingCount, filename: a.filename, rendered: a.rendered,
@@ -301,6 +321,14 @@ app.get('/api/articles/:id', (req, res) => {
 
 app.delete('/api/articles/:id', (req, res) => {
   ok(res, { deleted: deleteArticle(req.params.id) });
+});
+
+app.delete('/api/folders', (req, res) => {
+  const folderPath = String(req.query.path || '').trim();
+  if (!folderPath) return fail(res, new Error('缺少文件夹路径'));
+  const removed = deleteFolder(folderPath);
+  emit('library:update', { count: removed.length });
+  ok(res, { removed, count: removed.length });
 });
 
 app.patch('/api/articles/:id', (req, res) => {

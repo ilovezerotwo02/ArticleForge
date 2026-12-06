@@ -24,6 +24,13 @@ export function hashId(input) {
 
 let library = read(LIBRARY_FILE, []);
 
+function folderOf(a) {
+  if (typeof a.folder === 'string' && a.folder) return a.folder;
+  const raw = String(a.filename || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const idx = raw.lastIndexOf('/');
+  return idx > 0 ? raw.slice(0, idx) : '';
+}
+
 export function listArticles() {
   return library.map((a) => ({
     id: a.id,
@@ -31,6 +38,7 @@ export function listArticles() {
     url: a.url,
     source: a.source,
     sourceKind: a.sourceKind || '',
+    folder: folderOf(a),
     account: a.account,
     author: a.author,
     publishedAt: a.publishedAt,
@@ -67,6 +75,20 @@ export function deleteArticle(id) {
   library.splice(idx, 1);
   write(LIBRARY_FILE, library);
   return true;
+}
+
+export function deleteFolder(folderPath) {
+  const target = String(folderPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!target) return [];
+  const removed = [];
+  library = library.filter((a) => {
+    const f = folderOf(a);
+    const hit = f === target || f.startsWith(`${target}/`);
+    if (hit) removed.push(a.id);
+    return !hit;
+  });
+  if (removed.length) write(LIBRARY_FILE, library);
+  return removed;
 }
 
 /* ---------------- 监控任务 ---------------- */

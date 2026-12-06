@@ -25,6 +25,7 @@ const state = {
   lastOrganized: null,
   search: null,
   tagFilter: '',
+  collapsedFolders: new Set(JSON.parse(localStorage.getItem('af.collapsedFolders') || '[]')),
   todos: [],
   // 两侧面板收起状态（Obsidian 式），记忆在 localStorage
   panels: { list: true, ai: true },
@@ -369,33 +370,84 @@ function renderLibrary() {
     }</div>`;
     return;
   }
-  box.innerHTML = list
-    .map((a) => {
-      const utags = a.userTags || [];
-      return `<div class="article-item ${state.current?.id === a.id ? 'active' : ''}" data-id="${a.id}">
-        <div class="t">${esc(a.title)}</div>
-        <div class="m">
-          <span class="badge ${a.source === 'wechat' ? 'wx' : a.source === 'upload' ? `up k-${esc((a.sourceKind || 'file').toLowerCase())}` : 'web'}">${
-        a.source === 'wechat' ? '公众号' : a.source === 'upload' ? (a.sourceKind || '文件').toUpperCase() : '网页'
-      }</span>
-          <span>${Number(a.words || 0).toLocaleString('en-US')} 字</span>
-          ${a.assets ? `<span>${a.assets} 图</span>` : ''}
-          <button class="tagadd ${utags.length ? 'has' : ''}" data-tagedit="${a.id}" title="${utags.length ? `标签：${esc(utags.join('、'))}` : '编辑标签'}">${
-        utags.length ? `标签 ${utags.length}` : '加标签'
-      }</button>
-          <span style="margin-left:auto">${fmtDate(a.createdAt)}</span>
-        </div>
-        ${
-          utags.length
-            ? `<div class="a-tags">${utags
-                .map((t) => `<span class="a-tag ${t === '未完成' ? 'todo' : ''}">${esc(t)}</span>`)
-                .join('')}</div>`
-            : ''
-        }
-        <button class="del" data-del="${a.id}" title="删除">×</button>
-      </div>`;
-    })
+  const renderArticleCard = (a, { nested = false } = {}) => {
+    const utags = a.userTags || [];
+    const kindCls = a.source === 'wechat' ? 'wx' : a.source === 'upload' ? `k-${esc((a.sourceKind || 'file').toLowerCase())}` : 'web';
+    const kindLabel = a.source === 'wechat' ? '公众号' : a.source === 'upload' ? (a.sourceKind || '文件').toUpperCase() : '网页';
+    return `<div class="article-item ${nested ? 'nested ' : ''}${state.current?.id === a.id ? 'active' : ''}" data-id="${a.id}">
+      <div class="t">${nested ? `<span class="item-dot ${kindCls}"></span>` : ''}<span class="t-txt">${esc(a.title)}</span></div>
+      <div class="m">
+        <span class="badge ${a.source === 'upload' ? 'up ' : ''}${kindCls}">${kindLabel}</span>
+        <span>${Number(a.words || 0).toLocaleString('en-US')} 字</span>
+        ${a.assets ? `<span>${a.assets} 图</span>` : ''}
+        <button class="tagadd ${utags.length ? 'has' : ''}" data-tagedit="${a.id}" title="${utags.length ? `标签：${esc(utags.join('、'))}` : '编辑标签'}">${
+      utags.length ? `标签 ${utags.length}` : '加标签'
+    }</button>
+        <span style="margin-left:auto">${fmtDate(a.createdAt)}</span>
+      </div>
+      ${
+        utags.length
+          ? `<div class="a-tags">${utags
+              .map((t) => `<span class="a-tag ${t === '未完成' ? 'todo' : ''}">${esc(t)}</span>`)
+              .join('')}</div>`
+          : ''
+      }
+      <button class="del" data-del="${a.id}" title="直接删除">×</button>
+    </div>`;
+  };
+
+  // 将带 folder 的条目构建成可折叠文件夹树，未归属文件夹的条目直接平铺显示
+  const standalone = [];
+  const rootFolders = new Map();
+  const ensureFolderNode = (folderPath) => {
+    const segs = folderPath.split('/').filter(Boolean);
+    let map = rootFolders;
+    let acc = '';
+    let node = null;
+    for (const seg of segs) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!map.has(seg)) map.set(seg, { name: seg, path: acc, children: new Map(), items: [] });
+      node = map.get(seg);
+      map = node.children;
+    }
+    return node;
+  };
+  for (const a of list) {
+    const f = String(a.folder || '').trim();
+    if (f) ensureFolderNode(f).items.push(a);
+    else standalone.push(a);
+  }
+  const countNode = (n) => {
+    let total = n.items.length;
+    for (const ch of n.children.values()) total += countNode(ch);
+    return total;
+  };
+  const renderFolderNode = (node, depth = 0) => {
+    const collapsed = state.collapsedFolders.has(node.path);
+    const total = countNode(node);
+    const subHtml = [...node.children.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      .map((ch) => renderFolderNode(ch, depth + 1))
+      .join('');
+    const itemsHtml = node.items.map((a) => renderArticleCard(a, { nested: true })).join('');
+    return `<div class="lib-folder ${collapsed ? 'collapsed' : ''}" data-folder="${esc(node.path)}" style="--depth:${depth}">
+      <div class="lib-folder-head" data-toggle-folder="${esc(node.path)}" title="${collapsed ? '展开文件夹' : '折叠文件夹'}">
+        <svg class="lf-tw" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        <svg class="lf-ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span class="lf-name">${esc(node.name)}</span>
+        <span class="lf-cnt">${total}</span>
+        <button class="lf-del" data-del-folder="${esc(node.path)}" title="直接删除整个文件夹">×</button>
+      </div>
+      <div class="lib-folder-kids">${subHtml}${itemsHtml}</div>
+    </div>`;
+  };
+
+  const foldersHtml = [...rootFolders.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    .map((n) => renderFolderNode(n, 0))
     .join('');
+  const standaloneHtml = standalone.map((a) => renderArticleCard(a, { nested: false })).join('');
+  box.innerHTML = foldersHtml + standaloneHtml;
 }
 
 /* ---------------- 用户标签 ---------------- */
@@ -944,6 +996,7 @@ async function doFetch(titleHint = '') {
 }
 
 const UPLOAD_DOC_RE = /\.(docx|md|markdown|mdown|pdf|txt|html|htm)$/i;
+const UPLOAD_IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 const UPLOAD_SKIP_SEG = new Set(['node_modules', '__MACOSX']);
 
 function isIgnoredFolderFile(relPath) {
@@ -1012,15 +1065,22 @@ async function doUpload(files, { fromFolder = false } = {}) {
   let list = [...(files || [])];
   if (!list.length) return;
   let skipped = 0;
+  const folderImages = [];
   if (fromFolder) {
     const filtered = [];
     for (const f of list) {
       const rel = f._relPath || f.webkitRelativePath || f.name;
-      if (isIgnoredFolderFile(rel) || !UPLOAD_DOC_RE.test(f.name)) {
+      if (isIgnoredFolderFile(rel)) {
         skipped++;
         continue;
       }
-      filtered.push(f);
+      if (UPLOAD_DOC_RE.test(f.name)) {
+        filtered.push(f);
+      } else if (UPLOAD_IMG_RE.test(f.name) && f.size > 0 && f.size <= 10 * 1024 * 1024) {
+        folderImages.push({ file: f, rel });
+      } else {
+        skipped++;
+      }
     }
     filtered.sort((a, b) =>
       (a._relPath || a.webkitRelativePath || a.name).localeCompare(b._relPath || b.webkitRelativePath || b.name, 'zh-CN')
@@ -1044,6 +1104,12 @@ async function doUpload(files, { fromFolder = false } = {}) {
       const fd = new FormData();
       chunk.forEach((f) => fd.append('files', f));
       fd.append('paths', JSON.stringify(chunk.map((f) => f._relPath || f.webkitRelativePath || f.name)));
+      // 若本批含 Markdown / HTML 文档，顺带附上文件夹内图片以还原本地图片引用
+      if (folderImages.length && chunk.some((f) => /\.(md|markdown|mdown|html|htm)$/i.test(f.name))) {
+        const attach = folderImages.slice(0, 60);
+        attach.forEach((im) => fd.append('assets', im.file));
+        fd.append('assetPaths', JSON.stringify(attach.map((im) => im.rel)));
+      }
       const progressText =
         total > BATCH
           ? `正在导入${fromFolder ? '文件夹' : ''}（${Math.min(i + chunk.length, total)} / ${total}）…`
@@ -3508,6 +3574,42 @@ function bind() {
       renderLibrary();
       return;
     }
+    const delFolder = e.target.closest('[data-del-folder]');
+    if (delFolder) {
+      e.stopPropagation();
+      const folderPath = delFolder.dataset.delFolder;
+      try {
+        const r = await api(`/api/folders?path=${encodeURIComponent(folderPath)}`, { method: 'DELETE' });
+        if (state.current && (r.removed || []).includes(state.current.id)) {
+          state.current = null;
+          $('#emptyState').hidden = false;
+          $('#previewWrap').hidden = true;
+          $('#viewTabs').hidden = true;
+          $('#docTitle').textContent = '未选择文章';
+          $('#topbarActions').innerHTML = '';
+        }
+        state.collapsedFolders.delete(folderPath);
+        try {
+          localStorage.setItem('af.collapsedFolders', JSON.stringify([...state.collapsedFolders]));
+        } catch {}
+        await loadLibrary();
+        toast(`已删除文件夹「${folderPath.split('/').pop()}」`, 'ok', 1800);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+      return;
+    }
+    const toggleFolder = e.target.closest('[data-toggle-folder]');
+    if (toggleFolder) {
+      const fp = toggleFolder.dataset.toggleFolder;
+      if (state.collapsedFolders.has(fp)) state.collapsedFolders.delete(fp);
+      else state.collapsedFolders.add(fp);
+      try {
+        localStorage.setItem('af.collapsedFolders', JSON.stringify([...state.collapsedFolders]));
+      } catch {}
+      renderLibrary();
+      return;
+    }
     const tagEdit = e.target.closest('[data-tagedit]');
     if (tagEdit) {
       e.stopPropagation();
@@ -3517,7 +3619,6 @@ function bind() {
     const del = e.target.closest('[data-del]');
     if (del) {
       e.stopPropagation();
-      if (!confirm('删除这篇内容？')) return;
       await api(`/api/articles/${del.dataset.del}`, { method: 'DELETE' });
       if (state.current?.id === del.dataset.del) {
         state.current = null;

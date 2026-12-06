@@ -52,9 +52,17 @@ function textOf(el) {
   return t.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
 }
 
-function looksLikeCode(text, el, bodySize) {
+const CODE_LINE_START =
+  /^\s*(#include\b|#define\b|#pragma\b|typedef\s+|struct\s+\w+|enum\s+\w+|union\s+\w+|using\s+namespace\b|template\s*<|int\s+main\s*\(|(?:void|int|long|short|char|float|double|bool|unsigned|signed|size_t|auto|string|Node|LinkList|SqList)\s*[*&]?\s*\w+\s*[(\[=;,]|public\s+|private\s+|protected\s+|static\s+|class\s+\w+|interface\s+\w+|def\s+\w+\s*\(|from\s+[\w.]+\s+import\s+|import\s+[\w.]+|function\s+\w*\s*\(|(?:const|let|var)\s+\w+\s*=|export\s+(?:default|const|function|class)\b|for\s*\(|while\s*\(|if\s*\(|else\s+if\s*\(|switch\s*\(|case\s+[^:]+:|return\b|printf\s*\(|scanf\s*\(|fprintf\s*\(|malloc\s*\(|calloc\s*\(|free\s*\(|sizeof\s*\(|cout\s*<<|cin\s*>>|std::|System\.out\.|console\.log\s*\(|SELECT\s+.+\s+FROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b|CREATE\s+TABLE\b)/i;
+
+const CODE_BRACE_OR_SHORT = /^\s*(?:\{|\}|\};|\}\s*else\s*\{?|else\s*\{?|do\s*\{?|try\s*\{?|finally\s*\{?|break\s*;|continue\s*;|return\s*;|default\s*:|\/\/.*|\/\*.*\*\/)\s*$/;
+
+function looksLikeCode(text, el, bodySize, inCodeGroup = false) {
   const t = text.replace(/\r/g, '').trim();
-  if (!t || t.length > 400) return false;
+  if (!t || t.length > 500) return false;
+
+  // 在代码块内部允许独立花括号、else、break;、短注释行续接
+  if (inCodeGroup && CODE_BRACE_OR_SHORT.test(t)) return true;
 
   const cjk = (t.match(/[\u4e00-\u9fa5]/g) || []).length;
   const cjkRatio = cjk / t.length;
@@ -65,12 +73,20 @@ function looksLikeCode(text, el, bodySize) {
   const smaller = fs > 0 && bodySize > 0 && fs <= bodySize - 1.2;
   const isMono = mono(el);
   const cmdStart = CMD_START.test(t) || KNOWN_TOOLS.test(t.trim());
+  const codeKeyword = CODE_LINE_START.test(t);
+  const hasCodeOps = /(?:->|::|<<|>>|==|!=|<=|>=|&&|\|\||\+\+|--|\+=|-=)/.test(t);
+  const endsSemicolonOrBrace = /[;{}]\s*(?:\/\/.*)?$/.test(t);
   const hasFlag = /^[\w-]*\{[\w!@#$%^&*_\-=+]{6,}\}$/.test(t);
 
-  // 中文长句一定不是代码
-  if (cjkRatio > 0.28) return false;
-  // 带句号结尾的中文段落不是代码
-  if (/[\u4e00-\u9fa5]。\s*$/.test(t)) return false;
+  // 中文长句一定不是代码（但允许含中文注释的 // 注释行或 printf("中文")）
+  if (cjkRatio > 0.32 && !/^\s*(\/\/|\/\*|\*)/.test(t) && !codeKeyword) return false;
+  // 带中文句号结尾且无代码关键字的段落不是代码
+  if (/[\u4e00-\u9fa5]。\s*$/.test(t) && !codeKeyword && !/^\s*\/\//.test(t)) return false;
+
+  if (codeKeyword && cjkRatio < 0.45) return true;
+  if (inCodeGroup && cjkRatio < 0.3 && (endsSemicolonOrBrace || hasCodeOps || /^\s*\w[\w.\->\[\]]*\s*\([^)]*\)\s*;?$/.test(t))) {
+    return true;
+  }
 
   let score = 0;
   if (isMono) score += 2.5;
@@ -79,6 +95,8 @@ function looksLikeCode(text, el, bodySize) {
   if (symbolRatio > 0.1) score += 1.2;
   if (symbolRatio > 0.22) score += 0.8;
   if (cmdStart) score += 2.5;
+  if (hasCodeOps) score += 1.8;
+  if (endsSemicolonOrBrace && cjkRatio < 0.2) score += 1.6;
   if (/--?[a-zA-Z][\w-]*/.test(t)) score += 1;
   if (CODE_FILE.test(t)) score += 1.2;
   if (hasFlag) score += 1;
@@ -86,21 +104,22 @@ function looksLikeCode(text, el, bodySize) {
 
   // 低于阈值的拒绝；纯 ASCII 但没有任何代码特征（如英文短句）也拒绝
   if (score < 3.2) return false;
-  if (!(isMono || smaller || cmdStart || symbolRatio > 0.18)) return false;
+  if (!(isMono || smaller || cmdStart || hasCodeOps || endsSemicolonOrBrace || symbolRatio > 0.18)) return false;
   // 无空格的纯字母串（比如变量名、flag）不单独成块
-  if (spaces === 0 && !cmdStart && !isMono) return false;
+  if (spaces === 0 && !cmdStart && !isMono && !endsSemicolonOrBrace && !hasCodeOps) return false;
   return true;
 }
 
 export function detectLanguage(code) {
   const t = code.trim();
   if (/^(PS[ >]|PS>|Get-[A-Z]|Set-[A-Z]|Invoke-[A-Z]|New-Item|Write-Host|\$env:)/im.test(t)) return 'powershell';
+  if (/^\s*(#include\s*<(?:iostream|vector|algorithm|queue|stack|map|set|string|bits\/stdc\+\+\.h)>|using\s+namespace\s+std|std::|cout\s*<<|cin\s*>>|nullptr\b)/m.test(t)) return 'cpp';
+  if (/^\s*(#include\s*<|typedef\s+struct\b|struct\s+\w+|int\s+main\s*\(|printf\s*\(|scanf\s*\(|malloc\s*\(|free\s*\()/m.test(t)) return 'c';
   if (/^(>>>|import |from .+ import |def |class .+:|print\()/m.test(t)) return 'python';
   if (/\b(SELECT|INSERT INTO|UPDATE|DELETE FROM|CREATE TABLE)\b/i.test(t) && /;|\bFROM\b/i.test(t)) return 'sql';
   if (/^\{[\s\S]*\}$/.test(t) && /"[^"]+"\s*:/.test(t)) return 'json';
   if (/^\s*(---\s*$|[\w-]+:\s+\S+)/m.test(t) && !/\$|;/.test(t) && /:\s/.test(t) && !/^(https?):/i.test(t)) return 'yaml';
   if (/<(!DOCTYPE|html|div|span|script|body|head)\b/i.test(t)) return 'html';
-  if (/^\s*(#include|int main|printf\(|std::|using namespace)/m.test(t)) return 'c';
   if (/\b(public class|System\.out\.println|import java\.)/.test(t)) return 'java';
   if (/\b(const |let |var |=>|console\.log|function\s*\w*\s*\()/.test(t)) return 'javascript';
   if (/^\s*(curl|wget|sudo|apt|git|npm|pip|python3?|docker|kubectl|ssh|nmap|vol\.py|volatility|echo|cat|ls|cd|grep|chmod|find|binwalk|strings|tar|unzip)\b/m.test(t)) return 'bash';
@@ -176,7 +195,7 @@ export function detectCodeBlocks(container, doc) {
     const text = textOf(el);
     if (!text.trim()) continue;
 
-    if (looksLikeCode(text, el, body)) {
+    if (looksLikeCode(text, el, body, Boolean(current))) {
       if (!current) current = { lines: [] };
       current.lines.push(text.replace(/\s+$/, ''));
       current.nodes = current.nodes || [];

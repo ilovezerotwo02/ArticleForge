@@ -8,6 +8,7 @@ import { marked } from 'marked';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { MEDIA, ensureDir } from './config.js';
 import { sanitizeDocument } from './sanitize.js';
 import { htmlToMarkdown } from './exporters/markdown.js';
@@ -118,14 +119,116 @@ function applyMat(m, x, y) {
   return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
-async function extractPageVectorLines(page, OPS, vpWidth, vpHeight) {
+/* ---------- 纯 JS PNG 编码（将 PDF 嵌入图像像素转为标准 PNG） ---------- */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const body = Buffer.concat([typeBuf, data]);
+  let crc = 0xffffffff;
+  for (let i = 0; i < body.length; i++) crc = CRC_TABLE[(crc ^ body[i]) & 0xff] ^ (crc >>> 8);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([len, body, crcBuf]);
+}
+
+function rawPixelsToPng(width, height, data, kind) {
+  if (!width || !height || !data?.length) return null;
+  if (width > 4096 || height > 4096) return null;
+  let colorType = 2; // RGB
+  let channels = 3;
+  let src = data;
+  if (kind === 3 || data.length === width * height * 4) {
+    colorType = 6; // RGBA
+    channels = 4;
+  } else if (kind === 2 || data.length === width * height * 3) {
+    colorType = 2;
+    channels = 3;
+  } else if (kind === 1) {
+    // 1bpp grayscale -> 8bpp grayscale
+    colorType = 0;
+    channels = 1;
+    const out = Buffer.alloc(width * height);
+    const rowBytes = Math.ceil(width / 8);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const b = data[y * rowBytes + (x >> 3)];
+        out[y * width + x] = (b >> (7 - (x & 7))) & 1 ? 255 : 0;
+      }
+    }
+    src = out;
+  } else if (data.length === width * height) {
+    colorType = 0;
+    channels = 1;
+  } else {
+    return null;
+  }
+
+  const stride = width * channels;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0; // filter None
+    const off = y * stride;
+    for (let x = 0; x < stride; x++) raw[y * (stride + 1) + 1 + x] = src[off + x];
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const idat = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+function resolvePdfObj(page, name) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => {
+      if (!settled) {
+        settled = true;
+        resolve(v || null);
+      }
+    };
+    const timer = setTimeout(() => done(null), 250);
+    try {
+      const store = String(name || '').startsWith('g_') ? page.commonObjs : page.objs;
+      store.get(name, (obj) => {
+        clearTimeout(timer);
+        done(obj);
+      });
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
+  });
+}
+
+async function extractPageVectorAndImages(page, OPS, vpWidth, vpHeight, seenImgHashes, imgBudget) {
   const hSegs = [];
   const vSegs = [];
+  const imgOps = [];
   let ol;
   try {
     ol = await page.getOperatorList();
   } catch {
-    return { hSegs, vSegs };
+    return { hSegs, vSegs, images: [] };
   }
 
   const stack = [];
@@ -231,9 +334,48 @@ async function extractPageVectorLines(page, OPS, vpWidth, vpHeight) {
       pending = [];
     } else if (fn === OPS.endPath) {
       pending = [];
+    } else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject) {
+      const pts = [applyMat(ctm, 0, 0), applyMat(ctm, 1, 0), applyMat(ctm, 0, 1), applyMat(ctm, 1, 1)];
+      const xs = pts.map((p) => p[0]);
+      const ys = pts.map((p) => p[1]);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      const renderW = maxX - minX;
+      const renderH = maxY - minY;
+      // 忽略极小装饰图标和铺满整页的纯底图/水印
+      if (renderW >= 28 && renderH >= 28 && !(renderW > vpWidth * 0.94 && renderH > vpHeight * 0.94)) {
+        imgOps.push({
+          inline: fn === OPS.paintInlineImageXObject,
+          arg: arg[0],
+          yTop: maxY,
+          yBottom: minY,
+        });
+      }
     }
   }
-  return { hSegs, vSegs };
+
+  const images = [];
+  for (const op of imgOps) {
+    if (imgBudget.left <= 0) break;
+    const obj = op.inline ? op.arg : await resolvePdfObj(page, op.arg);
+    if (!obj || !obj.data || obj.width < 28 || obj.height < 28) continue;
+    const png = rawPixelsToPng(obj.width, obj.height, obj.data, obj.kind);
+    if (!png || png.length < 150) continue;
+    const hash = crypto.createHash('sha1').update(png).digest('hex');
+    if (seenImgHashes.has(hash)) continue;
+    seenImgHashes.add(hash);
+    imgBudget.left--;
+    images.push({
+      type: 'image',
+      yTop: op.yTop,
+      yBottom: op.yBottom,
+      dataUri: `data:image/png;base64,${png.toString('base64')}`,
+    });
+  }
+
+  return { hSegs, vSegs, images };
 }
 
 function mergeSegments1D(segs, coordKey, aKey, bKey, coordTol = 2.5, gapTol = 4) {
@@ -468,11 +610,15 @@ async function pdfToBlocks(buffer) {
 
   const pageData = [];
   const headerFooterFreq = new Map();
+  const seenImgHashes = new Set();
+  const imgBudget = { left: 60 };
+  const MONO_FONT_RE = /monospace|courier|consolas|menlo|monaco|dejavu.*mono|source.*code|jetbrains|fira.*code|inconsolata/i;
 
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
+    const styles = content.styles || {};
     const rawItems = [];
     for (const item of content.items) {
       if (!item.str) continue;
@@ -481,10 +627,12 @@ async function pdfToBlocks(buffer) {
       const size = Math.abs(item.height || item.transform[3] || item.transform[0] || 0);
       const w = Math.abs(item.width || 0);
       if (!item.str.trim() && w <= 0) continue;
-      rawItems.push({ str: item.str, x, y, w, size, page: p });
+      const fontFamily = styles[item.fontName]?.fontFamily || '';
+      const isMono = MONO_FONT_RE.test(fontFamily) || MONO_FONT_RE.test(item.fontName || '');
+      rawItems.push({ str: item.str, x, y, w, size, isMono, page: p });
     }
 
-    const { hSegs, vSegs } = await extractPageVectorLines(page, OPS, vp.width, vp.height);
+    const { hSegs, vSegs, images } = await extractPageVectorAndImages(page, OPS, vp.width, vp.height, seenImgHashes, imgBudget);
     const { tables, consumed } = detectPageTables(hSegs, vSegs, rawItems);
 
     // 非表格文本按 y 聚类成行
@@ -508,14 +656,17 @@ async function pdfToBlocks(buffer) {
       const minX = Math.min(...g.items.map((i) => i.x));
       const maxRight = Math.max(...g.items.map((i) => i.x + i.w));
       const size = Math.max(...g.items.map((i) => i.size || 0));
-      lines.push({ type: 'line', text, x: minX, right: maxRight, y: g.y, size, page: p, vpHeight: vp.height, vpWidth: vp.width });
+      const monoChars = g.items.filter((i) => i.isMono).reduce((s, i) => s + i.str.trim().length, 0);
+      const totalChars = g.items.reduce((s, i) => s + i.str.trim().length, 0);
+      const isMono = totalChars > 0 && monoChars / totalChars >= 0.6;
+      lines.push({ type: 'line', text, x: minX, right: maxRight, y: g.y, size, isMono, page: p, vpHeight: vp.height, vpWidth: vp.width });
       if (g.y > vp.height * 0.9 || g.y < vp.height * 0.09) {
         const key = text.replace(/\d+/g, '#');
         headerFooterFreq.set(key, (headerFooterFreq.get(key) || 0) + 1);
       }
     }
 
-    pageData.push({ page: p, width: vp.width, height: vp.height, lines, tables });
+    pageData.push({ page: p, width: vp.width, height: vp.height, lines, tables, images });
   }
   await doc.destroy?.();
 
@@ -565,7 +716,25 @@ async function pdfToBlocks(buffer) {
 
   const TOC_DETECT_RE = /^(.*?)\s*[.·…]{4,}\s*(\d+)\s*$/;
   const TOC_ENTRY_RE = /^(.*?)\s*[.·…]{2,}\s*(\d+)\s*$/;
-  const CODE_RE = /^(\$|#|PS[ >]|[a-z]:\\|vol\.py|python3?|pip|git |nmap|curl |wget |sudo |apt |GET \/|POST \/|PUT \/|DELETE \/|HTTP\/1\.[01]|Host:\s|User-Agent:\s|Content-Type:\s|Cookie:\s)/i;
+  const CODE_RE =
+    /^(\$|#|PS[ >]|[a-z]:\\|vol\.py|python3?|pip|git |nmap|curl |wget |sudo |apt |GET \/|POST \/|PUT \/|DELETE \/|HTTP\/1\.[01]|Host:\s|User-Agent:\s|Content-Type:\s|Cookie:\s|#include\b|#define\b|#pragma\b|typedef\s+|struct\s+\w+|using\s+namespace\b|template\s*<|int\s+main\s*\(|(?:void|int|long|short|char|float|double|bool|unsigned|size_t|auto|string|Node|LinkList|SqList)\s*[*&]?\s*\w+\s*[(\[=;,]|(?:public|private|protected|static|class|interface|def|function|const|let|var|export|import|from)\s+\w+|(?:for|while|if|else\s+if|switch)\s*\(|return\b|printf\s*\(|scanf\s*\(|malloc\s*\(|free\s*\(|cout\s*<<|cin\s*>>|std::|System\.out\.|console\.log\s*\(|SELECT\s+.+\s+FROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b|CREATE\s+TABLE\b)/i;
+  const CODE_CONT_RE = /^\s*(?:\{|\}|\};|\}\s*else\s*\{?|else\s*\{?|do\s*\{?|try\s*\{?|break\s*;|continue\s*;|return\s*;|case\s+[^:]+:|default\s*:|\/\/.*|\/\*.*|\*\/)/;
+
+  const isPdfCodeLine = (l, inCode) => {
+    const t = l.text.trim();
+    if (!t || t.length > 260) return false;
+    const cjk = (t.match(/[\u4e00-\u9fa5]/g) || []).length;
+    const cjkRatio = cjk / t.length;
+    if (l.isMono && cjkRatio < 0.35 && !/[\u4e00-\u9fa5]。\s*$/.test(t)) return true;
+    if (CODE_RE.test(t) && cjkRatio < 0.45) return true;
+    if (inCode) {
+      if (CODE_CONT_RE.test(t)) return true;
+      if (cjkRatio < 0.3 && (/[;{}]\s*(?:\/\/.*)?$/.test(t) || /(?:->|::|==|!=|<=|>=|&&|\|\||\+\+|--|<<|>>)/.test(t) || /^\w[\w.\->\[\]]*\s*\([^)]*\)\s*;?$/.test(t))) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const blocks = [];
   let buf = null;
@@ -587,16 +756,17 @@ async function pdfToBlocks(buffer) {
     const tocDotCount = cleanLines.filter((l) => TOC_DETECT_RE.test(l.text)).length;
     const isTocPage = tocDotCount >= 3 || (tocDotCount >= 1 && cleanLines.some((l) => l.text === '目录'));
 
-    // 将本页的非表格行与表格按 y 坐标（从上到下）交错排序
+    // 将本页的非表格行、表格与图片按 y 坐标（从上到下）交错排序
     const pageElems = [
       ...cleanLines.map((l) => ({ kind: 'line', yTop: l.y, data: l })),
       ...pd.tables.map((t) => ({ kind: 'table', yTop: t.yTop, data: t })),
+      ...(pd.images || []).map((im) => ({ kind: 'image', yTop: im.yTop, data: im })),
     ].sort((a, b) => b.yTop - a.yTop);
 
     // 目录页预处理：将折行的目录项与下一行带点线页码的行合并
     let tocPending = '';
     for (const el of pageElems) {
-      if (el.kind === 'table') {
+      if (el.kind === 'table' || el.kind === 'image') {
         flush();
         prevLine = null;
         tocPending = '';
@@ -655,7 +825,7 @@ async function pdfToBlocks(buffer) {
         else if (/^\d+\.\d+\b/.test(l.text)) type = 'h3';
         else if (l.x - bodyLeftX > bodySize * 2.2) type = 'h4';
         else type = 'h3';
-      } else if (CODE_RE.test(l.text)) {
+      } else if (isPdfCodeLine(l, buf?.type === 'code')) {
         type = 'code';
       }
 
@@ -684,10 +854,12 @@ async function pdfToBlocks(buffer) {
 
       if (type === 'code') {
         if (buf && buf.type === 'code') {
-          buf.text += '\n' + l.text;
+          buf.baseX = Math.min(buf.baseX, l.x);
+          const indentSpaces = Math.min(24, Math.max(0, Math.round((l.x - buf.baseX) / Math.max(4, sz * 0.52))));
+          buf.text += '\n' + ' '.repeat(indentSpaces) + l.text;
         } else {
           flush();
-          buf = { type: 'code', text: l.text };
+          buf = { type: 'code', text: l.text, baseX: l.x };
         }
         prevLine = l;
         continue;
@@ -759,6 +931,7 @@ async function pdfToHtml(buffer) {
       if (b.type === 'h3') return `<h3>${escHtml(b.text)}</h3>`;
       if (b.type === 'h4') return `<h4>${escHtml(b.text)}</h4>`;
       if (b.type === 'code') return `<pre><code>${escHtml(b.text)}</code></pre>`;
+      if (b.type === 'image' && b.dataUri) return `<figure><img src="${b.dataUri}" alt=""></figure>`;
       if (b.type === 'ul' || b.type === 'toc-list') {
         return `<ul>${b.items.map((it) => `<li>${linkifyEscaped(escHtml(it))}</li>`).join('')}</ul>`;
       }
@@ -795,12 +968,38 @@ function detectKind(filename, mimetype = '') {
   return 'txt';
 }
 
-export async function ingestFile({ buffer, filename, mimetype }) {
+const DOCX_STYLE_MAP = [
+  "p[style-name='Code'] => pre:separator('\\n')",
+  "p[style-name='Source Code'] => pre:separator('\\n')",
+  "p[style-name='HTML Preformatted'] => pre:separator('\\n')",
+  "p[style-name='Preformatted Text'] => pre:separator('\\n')",
+  "p[style-name='代码'] => pre:separator('\\n')",
+  "p[style-name='代码块'] => pre:separator('\\n')",
+  "r[style-name='Code Char'] => code",
+  "r[style-name='Verbatim Char'] => code",
+];
+
+function resolveLocalAsset(rawSrc, docDir, folderAssets) {
+  if (!rawSrc || !folderAssets?.size) return null;
+  if (/^(https?:|data:|blob:|\/|#)/i.test(rawSrc)) return null;
+  const cleaned = decodeURIComponent(rawSrc.split(/[?#]/)[0]).replace(/\\/g, '/').replace(/^\.\//, '');
+  const joined = docDir ? path.posix.normalize(`${docDir}/${cleaned}`) : path.posix.normalize(cleaned);
+  if (folderAssets.has(joined)) return folderAssets.get(joined);
+  const lower = joined.toLowerCase();
+  for (const [k, v] of folderAssets) if (k.toLowerCase() === lower) return v;
+  const base = path.posix.basename(cleaned).toLowerCase();
+  for (const [k, v] of folderAssets) if (path.posix.basename(k).toLowerCase() === base) return v;
+  return null;
+}
+
+export async function ingestFile({ buffer, filename, mimetype, folderAssets = null }) {
   if (!buffer?.length) throw new Error('文件为空');
   if (buffer.length > 40 * 1024 * 1024) throw new Error('文件超过 40MB，请拆分后再上传');
 
-  const kind = detectKind(filename, mimetype);
-  const baseName = path.basename(filename, path.extname(filename)).trim() || '导入文档';
+  const normFilename = String(filename || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const folder = normFilename.includes('/') ? normFilename.slice(0, normFilename.lastIndexOf('/')) : '';
+  const kind = detectKind(normFilename, mimetype);
+  const baseName = path.basename(normFilename, path.extname(normFilename)).trim() || '导入文档';
   let html = '';
   let title = baseName;
   let text = '';
@@ -808,7 +1007,10 @@ export async function ingestFile({ buffer, filename, mimetype }) {
   const meta = { source: '', author: '' };
 
   if (kind === 'docx') {
-    const result = await mammoth.convertToHtml({ buffer }, { includeDefaultStyleMap: true });
+    const result = await mammoth.convertToHtml(
+      { buffer },
+      { includeDefaultStyleMap: true, styleMap: DOCX_STYLE_MAP }
+    );
     html = result.value;
     warnings = (result.messages || []).filter((m) => m.type === 'warning').slice(0, 5).map((m) => m.message);
     if (!html.trim()) throw new Error('未能从 DOCX 中提取内容（可能是扫描件或纯图片文档）');
@@ -826,6 +1028,13 @@ export async function ingestFile({ buffer, filename, mimetype }) {
     if (!title || title === baseName) {
       title = /^#\s+(.+)$/m.exec(md)?.[1]?.trim() || baseName;
     }
+    // 支持文件夹上传时 Markdown / Obsidian 里的本地图片引用（![[pic.png]] 或 ![](images/pic.png)）
+    if (folderAssets?.size) {
+      md = md.replace(/!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g, (m, ref) => {
+        const asset = resolveLocalAsset(ref.trim(), folder, folderAssets);
+        return asset ? `![](${asset})` : m;
+      });
+    }
     html = marked.parse(md, { gfm: true, breaks: false });
   } else if (kind === 'pdf') {
     html = await pdfToHtml(buffer);
@@ -842,6 +1051,14 @@ export async function ingestFile({ buffer, filename, mimetype }) {
   const dom = new JSDOM(`<body><div id="af-root">${html}</div></body>`);
   const doc = dom.window.document;
   const container = doc.getElementById('af-root');
+  // 替换本地图片相对路径为 data URI，统一由后续流程落地到 /media/<id>/
+  if (folderAssets?.size) {
+    for (const img of [...container.querySelectorAll('img')]) {
+      const src = img.getAttribute('src') || '';
+      const resolved = resolveLocalAsset(src, folder, folderAssets);
+      if (resolved) img.setAttribute('src', resolved);
+    }
+  }
   if (!title || title === baseName) {
     const firstH1 = container.querySelector('h1');
     if (firstH1) {
@@ -895,7 +1112,8 @@ export async function ingestFile({ buffer, filename, mimetype }) {
     finalUrl: meta.source || '',
     source: 'upload',
     sourceKind: kind,
-    filename,
+    folder,
+    filename: normFilename,
     title: title.slice(0, 120),
     author: meta.author || '',
     account: '',

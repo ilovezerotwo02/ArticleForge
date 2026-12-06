@@ -13,9 +13,9 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setContent('<html><body style="margin:0;background:transparent"></body></html>', { waitUntil: 'load' });
 
-/** 在 canvas 上直接绘制图标，避免依赖 PNG 解码
- * 设计：墨黑底板 + 一页暖白纸（标题与正文行）+ 一道朱红书签 —— 「排好版、归了档」
- * 全部纯色，不用渐变、辉光；小尺寸自动简化线条，16px 也认得出
+/** 在 canvas 上直接绘制全新品牌图标（ArticleForge）
+ * 设计：墨曜石圆角底板 + 暖象牙折纸建筑感「A」字尖塔（左右双面折光）+ 中心朱红锻印菱标
+ * 几何极简、无廉价渐变与辉光，16px 到 512px 均有极高辨识度
  */
 async function draw(size) {
   return page.evaluate(async (size) => {
@@ -24,57 +24,60 @@ async function draw(size) {
     c.height = size;
     const ctx = c.getContext('2d');
     const S = size;
-    const u = S / 100; // 统一按 100 网格设计，和应用内 SVG 标完全一致
+    const u = S / 100;
     const small = S <= 32;
 
-    const INK = '#1c1b19';
-    const PAPER = '#f4f1ea';
-    const RULE = '#cfc9bd';
-    const SEAL = '#b42318';
+    const INK = '#181715';
+    const BORDER = 'rgba(246, 243, 235, 0.14)';
+    const IVORY = '#f6f3eb';
+    const PAPER_SHADE = '#d9d3c5';
+    const SEAL = '#d03428';
 
     // 底板
     ctx.fillStyle = INK;
     ctx.beginPath();
-    ctx.roundRect(0, 0, S, S, 22 * u);
+    ctx.roundRect(0, 0, S, S, 23 * u);
     ctx.fill();
 
-    // 纸页
-    ctx.fillStyle = PAPER;
-    ctx.beginPath();
-    ctx.roundRect(25 * u, 19 * u, 50 * u, 62 * u, 3 * u);
-    ctx.fill();
-
-    const bar = (x, y, w, h, color) => {
-      ctx.fillStyle = color;
+    // 细内框（大尺寸更显精致）
+    if (!small) {
+      ctx.strokeStyle = BORDER;
+      ctx.lineWidth = Math.max(1, 2 * u);
       ctx.beginPath();
-      ctx.roundRect(x * u, y * u, w * u, h * u, Math.min(h * u / 2, 1.5 * u));
-      ctx.fill();
-    };
-
-    if (small) {
-      // 小图标：一条标题 + 两行正文，线更粗
-      bar(32, 31, 20, 7, INK);
-      bar(32, 48, 36, 6, RULE);
-      bar(32, 62, 28, 6, RULE);
-    } else {
-      bar(32, 30, 20, 4.5, INK);
-      bar(32, 42, 25, 3, RULE);
-      bar(32, 51, 36, 3, RULE);
-      bar(32, 60, 30, 3, RULE);
-      bar(32, 69, 22, 3, RULE);
+      ctx.roundRect(4 * u, 4 * u, 92 * u, 92 * u, 19 * u);
+      ctx.stroke();
     }
 
-    // 朱红书签：从纸页上沿垂下，底部燕尾
+    // 左翼：暖象牙主笔
+    ctx.fillStyle = IVORY;
+    ctx.beginPath();
+    ctx.moveTo(50 * u, 17 * u);
+    ctx.lineTo(22 * u, 81 * u);
+    ctx.lineTo(37 * u, 81 * u);
+    ctx.lineTo(50 * u, 48 * u);
+    ctx.closePath();
+    ctx.fill();
+
+    // 右翼：折纸微阴影面，形成立体折叠书页 / 锻造棱镜感
+    ctx.fillStyle = PAPER_SHADE;
+    ctx.beginPath();
+    ctx.moveTo(50 * u, 17 * u);
+    ctx.lineTo(78 * u, 81 * u);
+    ctx.lineTo(63 * u, 81 * u);
+    ctx.lineTo(50 * u, 48 * u);
+    ctx.closePath();
+    ctx.fill();
+
+    // 中心朱红锻印菱标
     ctx.fillStyle = SEAL;
     ctx.beginPath();
-    const bx = small ? 57 : 59;
-    const bw = small ? 11 : 8.5;
-    const bh = small ? 26 : 22;
-    ctx.moveTo(bx * u, 19 * u);
-    ctx.lineTo((bx + bw) * u, 19 * u);
-    ctx.lineTo((bx + bw) * u, (19 + bh) * u);
-    ctx.lineTo((bx + bw / 2) * u, (19 + bh - bw * 0.5) * u);
-    ctx.lineTo(bx * u, (19 + bh) * u);
+    const dy = small ? 55 : 57;
+    const dw = small ? 10 : 8.5;
+    const dh = small ? 11.5 : 10;
+    ctx.moveTo(50 * u, dy * u);
+    ctx.lineTo((50 + dw) * u, (dy + dh) * u);
+    ctx.lineTo(50 * u, (dy + dh * 2) * u);
+    ctx.lineTo((50 - dw) * u, (dy + dh) * u);
     ctx.closePath();
     ctx.fill();
 

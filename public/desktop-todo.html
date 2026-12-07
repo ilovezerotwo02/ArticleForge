@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ArticleForge 桌面待办</title>
+<style>
+:root {
+  --glass-a: 0.76;
+  --ink: #1c1b19;
+  --ink-2: rgba(28, 27, 25, 0.72);
+  --ink-3: rgba(28, 27, 25, 0.45);
+  --line: rgba(28, 27, 25, 0.10);
+  --card-bg: rgba(255, 255, 255, var(--glass-a));
+  --pill-bg: rgba(255, 255, 255, 0.52);
+  --row-hover: rgba(255, 255, 255, 0.48);
+  --brand: #b42318;
+  --font: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  background: transparent; overflow: hidden;
+  font-family: var(--font); color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.mac-widget {
+  width: 100%; height: 100%;
+  display: flex; flex-direction: column;
+  border-radius: 16px;
+  background: var(--card-bg);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 12px 32px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+  transition: background-color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+}
+
+.mac-widget.theme-dark {
+  --ink: #f4f2ec;
+  --ink-2: rgba(244, 242, 236, 0.76);
+  --ink-3: rgba(244, 242, 236, 0.46);
+  --line: rgba(255, 255, 255, 0.12);
+  --card-bg: rgba(28, 27, 25, var(--glass-a));
+  --pill-bg: rgba(255, 255, 255, 0.10);
+  --row-hover: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.35);
+}
+
+.mac-widget.display-only {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+.mac-widget.theme-dark.display-only {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.mac-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+  flex: 0 0 auto;
+}
+.mac-widget.is-pinned .mac-head,
+.mac-widget.display-only .mac-head {
+  -webkit-app-region: no-drag;
+}
+
+.mac-dots {
+  display: flex; align-items: center; gap: 6px;
+  -webkit-app-region: no-drag;
+}
+.mac-dot {
+  width: 11px; height: 11px; border-radius: 50%; border: 0; padding: 0;
+  cursor: pointer; position: relative; transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.mac-dot:hover { transform: scale(1.12); }
+.mac-dot.close { background: #ff5f57; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.18); }
+.mac-dot.pin { background: #febc2e; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.18); }
+.mac-dot.top { background: #28c840; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.18); }
+
+.mac-title {
+  font-size: 12px; font-weight: 600; color: var(--ink-2);
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mac-cnt {
+  font: 500 10.5px/1 var(--mono); color: var(--brand);
+  background: var(--pill-bg); padding: 2px 6px; border-radius: 99px;
+}
+
+.mac-actions {
+  display: flex; align-items: center; gap: 4px;
+  -webkit-app-region: no-drag;
+}
+.m-btn {
+  border: 1px solid transparent; background: var(--pill-bg); color: var(--ink-2);
+  height: 22px; padding: 0 7px; border-radius: 6px;
+  font-size: 11px; font-weight: 500; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 3px;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.m-btn:hover { background: var(--row-hover); color: var(--ink); border-color: var(--line); }
+.m-btn.on { background: #1c1b19; color: #fff; }
+.mac-widget.theme-dark .m-btn.on { background: #f4f2ec; color: #1c1b19; }
+.m-btn.warn.on { background: var(--brand); color: #fff; }
+.m-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.mac-subbar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  border-bottom: 1px solid var(--line); font-size: 11px; color: var(--ink-3);
+  flex: 0 0 auto;
+}
+.mac-subbar label { display: flex; align-items: center; gap: 4px; flex: 1; }
+.mac-subbar input[type=range] { flex: 1; min-width: 48px; accent-color: #1c1b19; height: 3px; }
+.mac-widget.theme-dark .mac-subbar input[type=range] { accent-color: #f4f2ec; }
+
+.mac-add {
+  display: flex; gap: 6px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); flex: 0 0 auto;
+}
+.mac-add input {
+  flex: 1; min-width: 0; height: 28px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--pill-bg); color: var(--ink);
+  padding: 0 9px; font-size: 12px; outline: none;
+}
+.mac-add input::placeholder { color: var(--ink-3); }
+.mac-add input:focus { border-color: var(--ink-2); }
+.mac-add button {
+  height: 28px; padding: 0 10px; border: 0; border-radius: 8px;
+  background: #1c1b19; color: #fff; font-size: 11.5px; font-weight: 500; cursor: pointer;
+}
+.mac-widget.theme-dark .mac-add button { background: #f4f2ec; color: #1c1b19; }
+
+.mac-list {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px 12px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.mac-list::-webkit-scrollbar { width: 4px; }
+.mac-list::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.25); border-radius: 99px; }
+.mac-widget.display-only .mac-list::-webkit-scrollbar { display: none; }
+
+.mac-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 7px 9px; border-radius: 10px;
+  background: var(--pill-bg); border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: background-color 0.14s ease;
+}
+.mac-widget.theme-dark .mac-item { border-color: rgba(255, 255, 255, 0.08); }
+.mac-item:hover { background: var(--row-hover); }
+.mac-item.done { opacity: 0.48; }
+.mac-item.done .mi-text { text-decoration: line-through; }
+
+.mi-check {
+  width: 16px; height: 16px; border-radius: 50%; flex: 0 0 16px; margin-top: 2px;
+  border: 1.5px solid var(--ink-3); background: transparent; cursor: pointer;
+  display: grid; place-items: center; padding: 0; color: #fff;
+}
+.mac-item.done .mi-check { background: #16a34a; border-color: #16a34a; }
+.mi-check svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2.5; }
+
+.mi-text {
+  flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.5;
+  word-break: break-word; white-space: pre-wrap; outline: none;
+}
+.mi-text[contenteditable="true"] {
+  user-select: text; background: rgba(255, 255, 255, 0.65);
+  color: #1c1b19; border-radius: 5px; padding: 1px 4px;
+  box-shadow: 0 0 0 1.5px var(--brand);
+}
+.mi-del {
+  border: 0; background: transparent; color: var(--ink-3);
+  width: 18px; height: 18px; border-radius: 5px; cursor: pointer;
+  font-size: 14px; line-height: 1; opacity: 0; flex: 0 0 auto;
+}
+.mac-item:hover .mi-del { opacity: 1; }
+.mi-del:hover { background: rgba(180, 35, 24, 0.15); color: var(--brand); }
+
+.mac-empty {
+  margin: auto; text-align: center; font-size: 12px; color: var(--ink-3); padding: 20px;
+}
+
+.mac-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 12px 7px; font-size: 10.5px; color: var(--ink-3);
+  border-top: 1px solid var(--line); flex: 0 0 auto;
+}
+.resize-hint {
+  width: 10px; height: 10px; opacity: 0.45;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  border-radius: 0 0 2px 0;
+}
+.mac-widget.display-only .mac-actions,
+.mac-widget.display-only .mac-subbar,
+.mac-widget.display-only .mac-add,
+.mac-widget.display-only .mi-del,
+.mac-widget.display-only .mac-dots,
+.mac-widget.display-only .mac-foot { display: none; }
+</style>
+</head>
+<body>
+<div class="mac-widget" id="widget">
+  <div class="mac-head">
+    <div class="mac-dots">
+      <button class="mac-dot close" id="btnClose" title="隐藏桌面待办"></button>
+      <button class="mac-dot pin" id="btnPin" title="固定位置 / 恢复拖动"></button>
+      <button class="mac-dot top" id="btnTop" title="窗口置顶 / 贴在桌面"></button>
+    </div>
+    <div class="mac-title">
+      <span>待办便签</span>
+      <span class="mac-cnt" id="undoneCnt">0</span>
+    </div>
+    <div class="mac-actions">
+      <button class="m-btn" id="btnPin2" title="固定位置，防止拖动">固定</button>
+      <button class="m-btn" id="btnEdit" title="开启 / 关闭编辑模式">编辑</button>
+      <button class="m-btn warn" id="btnLock" title="开启「只显示」防触碰穿透模式（可在主窗口或托盘解锁）">
+        <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        只显示
+      </button>
+    </div>
+  </div>
+
+  <div class="mac-subbar" id="subbar" hidden>
+    <label>透明 <input type="range" id="opacityRange" min="25" max="95" value="76"></label>
+    <button class="m-btn" id="btnTheme">浅色磨砂</button>
+    <button class="m-btn" id="btnTop2">置顶</button>
+  </div>
+
+  <div class="mac-add" id="addBar" hidden>
+    <input id="todoInput" type="text" placeholder="添加桌面待办，回车确认…" maxlength="200">
+    <button id="addBtn">添加</button>
+  </div>
+
+  <div class="mac-list" id="todoList"></div>
+
+  <div class="mac-foot">
+    <span id="statusHint">边缘可调整大小 · 只读显示中</span>
+    <span class="resize-hint" title="拖动窗口边缘或右下角可调整大小"></span>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let todos = [];
+let wState = {
+  open: true,
+  pinned: false,
+  alwaysOnTop: true,
+  editable: false,
+  clickThrough: false,
+  opacity: 0.76,
+  theme: 'frosted',
+};
+
+async function api(url, opt = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opt,
+    body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined,
+  });
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || '请求失败');
+  return data;
+}
+
+function applyWidgetState(s) {
+  wState = { ...wState, ...(s || {}) };
+  const w = $('#widget');
+  const op = Math.max(0.25, Math.min(0.95, Number(wState.opacity) || 0.76));
+  document.documentElement.style.setProperty('--glass-a', op.toFixed(2));
+  $('#opacityRange').value = Math.round(op * 100);
+
+  const isDark = wState.theme === 'dark';
+  w.classList.toggle('theme-dark', isDark);
+  w.classList.toggle('is-pinned', Boolean(wState.pinned));
+  w.classList.toggle('display-only', Boolean(wState.clickThrough));
+
+  const editing = Boolean(wState.editable) && !wState.clickThrough;
+  $('#addBar').hidden = !editing;
+  $('#subbar').hidden = !editing;
+
+  $('#btnEdit').classList.toggle('on', editing);
+  $('#btnEdit').textContent = editing ? '完成' : '编辑';
+  $('#btnPin2').classList.toggle('on', Boolean(wState.pinned));
+  $('#btnPin2').textContent = wState.pinned ? '已固定' : '固定';
+  $('#btnTop2').classList.toggle('on', Boolean(wState.alwaysOnTop));
+  $('#btnTop2').textContent = wState.alwaysOnTop ? '已置顶' : '贴桌面';
+  $('#btnTheme').textContent = isDark ? '深色磨砂' : '浅色磨砂';
+  $('#btnLock').classList.toggle('on', Boolean(wState.clickThrough));
+
+  const parts = [];
+  if (wState.pinned) parts.push('位置已固定');
+  else parts.push('标题栏可拖动');
+  parts.push(editing ? '编辑已开启' : '仅浏览（防误改）');
+  parts.push('边缘可调大小');
+  $('#statusHint').textContent = parts.join(' · ');
+  renderList();
+}
+
+function renderList() {
+  const editing = Boolean(wState.editable) && !wState.clickThrough;
+  const undone = todos.filter((t) => !t.done).length;
+  $('#undoneCnt').textContent = undone;
+  const box = $('#todoList');
+  if (!todos.length) {
+    box.innerHTML = `<div class="mac-empty">${editing ? '在上方输入第一条待办' : '暂无待办，点右上角「编辑」添加'}</div>`;
+    return;
+  }
+  const ordered = [...todos].sort((a, b) => (a.done - b.done) || (b.pinned - a.pinned) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  box.innerHTML = ordered
+    .map(
+      (t) => `<div class="mac-item ${t.done ? 'done' : ''}" data-id="${t.id}">
+        <button class="mi-check" ${editing ? '' : 'disabled style="cursor:default"'} title="${editing ? (t.done ? '恢复未完成' : '标记完成') : '仅显示中'}">
+          ${t.done ? '<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>' : ''}
+        </button>
+        <div class="mi-text" title="${editing ? '双击编辑内容' : ''}">${esc(t.text)}</div>
+        ${editing ? '<button class="mi-del" title="删除">×</button>' : ''}
+      </div>`
+    )
+    .join('');
+
+  if (editing) {
+    box.querySelectorAll('.mi-text').forEach((el) => {
+      el.addEventListener('dblclick', () => {
+        const id = el.closest('.mac-item')?.dataset.id;
+        const t = todos.find((x) => x.id === id);
+        if (!t || t.done) return;
+        el.contentEditable = 'true';
+        el.focus();
+        document.getSelection()?.selectAllChildren(el);
+      });
+      el.addEventListener('blur', async () => {
+        if (el.contentEditable !== 'true') return;
+        el.contentEditable = 'false';
+        const id = el.closest('.mac-item')?.dataset.id;
+        const t = todos.find((x) => x.id === id);
+        const v = el.textContent.trim().slice(0, 200);
+        if (t && v && v !== t.text) {
+          t.text = v;
+          await api(`/api/todos/${id}`, { method: 'PATCH', body: { text: v } }).catch(() => {});
+        } else if (t) {
+          el.textContent = t.text;
+        }
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          el.blur();
+        }
+      });
+    });
+  }
+}
+
+async function loadTodos() {
+  try {
+    const r = await api('/api/todos');
+    todos = r.todos || [];
+    renderList();
+  } catch {}
+}
+
+async function addItem() {
+  const inp = $('#todoInput');
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = '';
+  try {
+    const r = await api('/api/todos', { method: 'POST', body: { text } });
+    todos = [r.todo, ...todos];
+    renderList();
+  } catch {}
+}
+
+function patchWinState(patch) {
+  if (window.afNative?.setDesktopTodoState) {
+    window.afNative.setDesktopTodoState(patch);
+  } else {
+    applyWidgetState(patch);
+  }
+}
+
+$('#btnClose').onclick = () => patchWinState({ open: false });
+$('#btnPin').onclick = $('#btnPin2').onclick = () => patchWinState({ pinned: !wState.pinned });
+$('#btnTop').onclick = $('#btnTop2').onclick = () => patchWinState({ alwaysOnTop: !wState.alwaysOnTop });
+$('#btnEdit').onclick = () => patchWinState({ editable: !wState.editable });
+$('#btnLock').onclick = () => patchWinState({ clickThrough: true });
+$('#btnTheme').onclick = () => patchWinState({ theme: wState.theme === 'dark' ? 'frosted' : 'dark' });
+$('#opacityRange').oninput = (e) => {
+  document.documentElement.style.setProperty('--glass-a', (Number(e.target.value) / 100).toFixed(2));
+};
+$('#opacityRange').onchange = (e) => patchWinState({ opacity: Number(e.target.value) / 100 });
+
+$('#addBtn').onclick = addItem;
+$('#todoInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addItem(); });
+
+$('#todoList').addEventListener('click', async (e) => {
+  if (!wState.editable || wState.clickThrough) return;
+  const row = e.target.closest('.mac-item');
+  if (!row) return;
+  const id = row.dataset.id;
+  const t = todos.find((x) => x.id === id);
+  if (!t) return;
+  if (e.target.closest('.mi-check')) {
+    t.done = !t.done;
+    renderList();
+    await api(`/api/todos/${id}`, { method: 'PATCH', body: { done: t.done } }).catch(() => {});
+  } else if (e.target.closest('.mi-del')) {
+    todos = todos.filter((x) => x.id !== id);
+    renderList();
+    await api(`/api/todos/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+});
+
+(async () => {
+  if (window.afNative?.getDesktopTodoState) {
+    applyWidgetState(await window.afNative.getDesktopTodoState());
+    window.afNative.onDesktopTodoState(applyWidgetState);
+  }
+  await loadTodos();
+  const es = new EventSource('/api/events');
+  es.addEventListener('todos:update', loadTodos);
+})();
+</script>
+</body>
+</html>

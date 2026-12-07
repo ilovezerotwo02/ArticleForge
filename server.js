@@ -21,7 +21,7 @@ import {
 import {
   kbStatus, kbTest, kbWrite, kbList, listHistory, destinations, getAdapter, currentKey,
   listCategories, previewTarget, kbTree, treeText, dirMeta, nodeByPath,
-  kbFiles, kbReadNote, kbOpenNote, kbSaveNote, kbImportFiles, kbRootDir,
+  kbFiles, kbReadNote, kbOpenNote, kbSaveNote, kbCreateNote, kbImportFiles, kbRootDir,
 } from './src/kb/index.js';
 import { closeBrowser } from './src/fetchPage.js';
 import { listOpenApps, openUrlWith } from './src/openwith.js';
@@ -55,7 +55,7 @@ app.get('/api/status', (req, res) => {
     counts: { articles: listArticles().length, watches: watchStore.list().length },
     presets: Object.entries(FORMAT_PRESETS).map(([key, v]) => ({ key, ...v })),
     ui: s.ui || {},
-    version: '1.1.5',
+    version: '1.1.6',
   });
 });
 
@@ -85,18 +85,23 @@ app.post('/api/todos', (req, res) => {
 
 app.patch('/api/todos/:id', (req, res) => {
   const patch = {};
-  for (const k of ['text', 'done', 'pinned', 'color', 'x', 'y', 'vx', 'vy']) {
+  for (const k of ['text', 'done', 'pinned', 'color', 'x', 'y', 'vx', 'vy', 'w', 'h']) {
     if (req.body?.[k] !== undefined) patch[k] = req.body[k];
   }
   if (patch.text !== undefined) patch.text = String(patch.text).trim().slice(0, 200) || '（空便签）';
   if (patch.color !== undefined && !TODO_COLORS.includes(patch.color)) delete patch.color;
-  for (const k of ['x', 'y', 'vx', 'vy']) if (k in patch && patch[k] !== null) patch[k] = Number(patch[k]) || 0;
+  for (const k of ['x', 'y', 'vx', 'vy', 'w', 'h']) if (k in patch && patch[k] !== null) patch[k] = Number(patch[k]) || 0;
   const t = todoStore.update(req.params.id, patch);
   if (!t) return fail(res, new Error('便签不存在'), 404);
+  emit('todos:update', { id: t.id });
   ok(res, { todo: t });
 });
 
-app.delete('/api/todos/:id', (req, res) => ok(res, { removed: todoStore.remove(req.params.id) }));
+app.delete('/api/todos/:id', (req, res) => {
+  const removed = todoStore.remove(req.params.id);
+  emit('todos:update', { id: req.params.id });
+  ok(res, { removed });
+});
 
 /* ---------------- 批注（画笔 / 橡皮） ---------------- */
 
@@ -894,6 +899,17 @@ app.post('/api/kb/asset', kbUploadAsset.array('file[]', 10), (req, res) => {
 app.put('/api/kb/note', (req, res) => {
   try {
     ok(res, { note: kbSaveNote(String(req.body?.path || ''), req.body?.content) });
+  } catch (e) {
+    fail(res, e, 400);
+  }
+});
+
+// 新建一篇 Markdown 笔记
+app.post('/api/kb/note', (req, res) => {
+  try {
+    ok(res, {
+      note: kbCreateNote(String(req.body?.dir || ''), String(req.body?.title || ''), req.body?.content || ''),
+    });
   } catch (e) {
     fail(res, e, 400);
   }

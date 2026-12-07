@@ -15,5 +15,5 @@ echo [3/3] Build portable exe...
 call npm run build || (echo FAILED at build & pause & exit /b 1)
 
 echo.
-echo OK! Output: release\ArticleForge-1.1.5-portable.exe
+echo OK! Output: release\ArticleForge-1.1.6-portable.exe
 pause

@@ -29,6 +29,11 @@ const state = {
   todos: [],
   // 两侧面板收起状态（Obsidian 式），记忆在 localStorage
   panels: { list: true, ai: true },
+  rightMode: 'ai', // 'ai' | 'kb'（转换页右侧可切换「阅读助手 / 知识库对照」）
+  rightWide: localStorage.getItem('af.rightWide') === '1',
+  todoEditMode: localStorage.getItem('af.todoEditMode') !== '0',
+  todoDisplayOnly: false,
+  desktopTodo: null,
   // 标题大纲（Obsidian 式）是否展开，排版预览 / 应用内阅读 / 知识库共用
   outlineOpen: localStorage.getItem('af.outline') !== '0',
   organizeSpec: JSON.parse(localStorage.getItem('af.organizeSpec') || 'null') || {
@@ -2868,6 +2873,18 @@ async function loadSettings() {
   const grid = $('#settingsGrid');
   grid.innerHTML = `
     <div class="card">
+      <h3>启动与桌面（应用行为）</h3>
+      <p class="desc">配置系统开机自启动与 Mac 风格桌面待办浮窗</p>
+      <label class="mini-check"><input type="checkbox" id="setAutoLaunch" ${s.app?.autoLaunch ? 'checked' : ''}> 开机自动启动 ArticleForge</label>
+      <label class="mini-check" style="margin-top:6px"><input type="checkbox" id="setStartMin" ${s.app?.startMinimized ? 'checked' : ''}> 开机静默启动（隐藏主窗口到托盘，桌面待办仍显示）</label>
+      <div class="hint" id="autoLaunchHint" style="margin-top:8px">${window.afNative?.getAutoLaunch ? '正在读取系统自启动状态…' : '仅桌面版（.exe）支持系统开机自启动'}</div>
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn sm primary" id="saveAutoLaunchBtn">保存启动设置</button>
+        <button class="btn sm" id="settingsDesktopTodoBtn">开关桌面待办浮窗</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h3>AI 模型</h3>
       <p class="desc">OpenAI 兼容接口。本地 Ollama 请填写 http://localhost:11434/v1</p>
       <div class="field"><label>API 地址</label><input type="text" id="setBase" value="${esc(s.ai.baseUrl)}" placeholder="https://api.deepseek.com/v1"></div>
@@ -3066,6 +3083,36 @@ async function loadSettings() {
   $('#saveSettings3').onclick = () => save();
   $('#saveKb').onclick = () => save();
 
+  // 开机自启动与桌面浮窗控制
+  if (window.afNative?.getAutoLaunch) {
+    window.afNative.getAutoLaunch().then((info) => {
+      if ($('#setAutoLaunch')) $('#setAutoLaunch').checked = Boolean(info.openAtLogin);
+      if ($('#setStartMin')) $('#setStartMin').checked = Boolean(info.startMinimized);
+      if ($('#autoLaunchHint')) {
+        $('#autoLaunchHint').textContent = `自启程序路径：${info.exePath || ''}`;
+      }
+    }).catch(() => {});
+  } else {
+    if ($('#setAutoLaunch')) $('#setAutoLaunch').disabled = true;
+    if ($('#setStartMin')) $('#setStartMin').disabled = true;
+  }
+  $('#saveAutoLaunchBtn').onclick = async () => {
+    const openAtLogin = Boolean($('#setAutoLaunch')?.checked);
+    const startMinimized = Boolean($('#setStartMin')?.checked);
+    try {
+      if (window.afNative?.setAutoLaunch) {
+        const info = await window.afNative.setAutoLaunch({ openAtLogin, startMinimized });
+        state.settings.app = { autoLaunch: info.openAtLogin, startMinimized: info.startMinimized };
+        toast(info.openAtLogin ? '已开启开机自启动' : '已关闭开机自启动', 'ok');
+      } else {
+        await save({ app: { autoLaunch: openAtLogin, startMinimized } });
+      }
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('#settingsDesktopTodoBtn').onclick = () => toggleDesktopTodo();
+
   // 个性化背景：上传 / 参数滑块（即时预览 + 保存）/ 填充方式 / 恢复默认
   applyBackground(settings.ui);
   const bgUi = () => state.settings?.ui || {};
@@ -3244,6 +3291,67 @@ function notesHidden() {
   return Boolean(state.status?.ui?.notesHidden);
 }
 
+function isDisplayOnlyActive() {
+  return Boolean(state.todoDisplayOnly || state.desktopTodo?.clickThrough);
+}
+
+function syncTodoControls() {
+  const editOn = state.todoEditMode !== false && !state.todoDisplayOnly;
+  const displayOnly = isDisplayOnlyActive();
+  const editBtn = $('#todoEditToggle');
+  if (editBtn) {
+    editBtn.textContent = editOn ? '编辑：开' : '编辑：关';
+    editBtn.classList.toggle('on', editOn);
+  }
+  const lockBtn = $('#todoDisplayOnlyBtn');
+  if (lockBtn) {
+    lockBtn.textContent = displayOnly ? '解除只显示防触碰' : '只显示防触碰';
+    lockBtn.classList.toggle('on', displayOnly);
+    lockBtn.classList.toggle('danger', displayOnly);
+  }
+  const dtBtn = $('#desktopTodoBtn');
+  if (dtBtn) {
+    const open = Boolean(state.desktopTodo?.open);
+    dtBtn.textContent = open ? '关闭桌面浮窗' : '桌面浮窗';
+    dtBtn.classList.toggle('on', open);
+    if (!window.afNative?.setDesktopTodoState) {
+      dtBtn.title = '桌面版（.exe）可开启独立透明 Mac 桌面浮窗';
+    }
+  }
+  const tbLock = $('#tbTodoLock');
+  if (tbLock) tbLock.hidden = !displayOnly;
+  const layer = $('#noteFloat');
+  if (layer) {
+    layer.classList.toggle('display-only', Boolean(state.todoDisplayOnly));
+    layer.classList.toggle('readonly', !editOn);
+  }
+}
+
+async function setTodoDisplayOnly(on) {
+  state.todoDisplayOnly = Boolean(on);
+  if (state.desktopTodo?.open && window.afNative?.setDesktopTodoState) {
+    state.desktopTodo = await window.afNative.setDesktopTodoState({ clickThrough: Boolean(on) });
+  }
+  api('/api/settings', { method: 'POST', body: { ui: { notesReadOnly: Boolean(on) } } }).catch(() => {});
+  renderTodos();
+  syncTodoControls();
+  if (on) {
+    toast('已开启「只显示」防触碰模式（点击穿透不可误触）；点顶栏「解锁防触碰」或按 Ctrl+Shift+L 恢复', 'ok', 4200);
+  } else {
+    toast('已解除只显示防触碰锁定', 'ok', 1600);
+  }
+}
+
+async function toggleDesktopTodo() {
+  if (!window.afNative?.setDesktopTodoState) {
+    return toast('独立透明桌面浮窗仅在桌面版（.exe）中可用；当前应用内便签已采用 Mac 半透明风格，可直接使用下方「只显示防触碰」', 'info', 4500);
+  }
+  const open = !state.desktopTodo?.open;
+  state.desktopTodo = await window.afNative.setDesktopTodoState({ open });
+  syncTodoControls();
+  toast(open ? 'Mac 透明桌面待办已开启（可固定、可调大小、支持只显示防触碰）' : '已关闭桌面待办浮窗', 'ok', 2400);
+}
+
 function applyNotesVisibility() {
   const layer = $('#noteFloat');
   const has = (state.todos || []).length > 0;
@@ -3256,6 +3364,7 @@ function applyNotesVisibility() {
   }
   const t = $('#toggleNotesBtn');
   if (t) t.textContent = notesHidden() ? '显示便签' : '隐藏便签';
+  syncTodoControls();
 }
 
 async function setNotesHidden(v) {
@@ -3287,9 +3396,10 @@ function renderTodos() {
     return;
   }
   board.innerHTML =
-    '<div class="board-hint">便签可拖到窗口任意位置，切换页面后仍然显示<br>右上角的眼睛按钮可隐藏或显示全部便签</div>';
+    '<div class="board-hint">Mac 半透明磨砂便签：可拖动、固定位置、右下角拉拽调整大小，切换页面始终保留<br>点击上方「编辑」开关防误改；开启「只显示防触碰」后鼠标直接穿透，不可误触（Ctrl+Shift+L 解锁）</div>';
   const measured = measureBoard();
   const rect = measured || lastBoardRect || { left: 90, top: 150, width: 860, height: 520 };
+  const editOn = state.todoEditMode !== false && !state.todoDisplayOnly;
   // 布局顺序：固定在前，未完成在中（新的在前），已完成垫底
   const ordered = [...todos].sort(
     (a, b) => (b.pinned - a.pinned) || (a.done - b.done) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
@@ -3311,16 +3421,20 @@ function renderTodos() {
           toSave.push(t);
         }
       }
-      const c = clampNotePos(vp);
-      return `<div class="todo-note c-${esc(t.color || 'amber')} ${t.done ? 'done' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${t.id}" data-vx="${Math.round(vp.x)}" data-vy="${Math.round(vp.y)}" style="left:${Math.round(c.x)}px;top:${Math.round(c.y)}px">
+      const w = hasNum(t.w) && t.w >= 180 ? Math.min(520, Math.round(t.w)) : 232;
+      const h = hasNum(t.h) && t.h >= 110 ? Math.min(480, Math.round(t.h)) : 0;
+      const c = clampNotePos(vp, w, h || 130);
+      return `<div class="todo-note mac-note c-${esc(t.color || 'amber')} ${t.done ? 'done' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${t.id}" data-vx="${Math.round(vp.x)}" data-vy="${Math.round(vp.y)}" style="left:${Math.round(c.x)}px;top:${Math.round(c.y)}px;width:${w}px${h ? `;height:${h}px` : ''}">
         <div class="todo-head">
+          <span class="mac-mini-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <button class="t-pin" title="${t.pinned ? '取消固定（恢复可拖动）' : '固定位置，防止误拖'}">${t.pinned ? IC.pinOn : IC.pin}</button>
           <span class="t-date">${t.createdAt ? new Date(t.createdAt).toLocaleDateString('zh-CN') : ''}</span>
-          <button class="t-del" title="删除">×</button>
+          ${editOn ? '<button class="t-del" title="删除">×</button>' : ''}
         </div>
-        <div class="t-text" title="双击编辑内容">${esc(t.text)}</div>
+        <div class="t-text" title="${editOn ? '双击编辑内容' : '只读中（打开编辑开关可改）'}">${esc(t.text)}</div>
         <div class="todo-foot">
-          ${t.done ? '<button class="t-reopen" title="恢复为未完成">恢复</button>' : '<button class="t-done" title="标记为已完成">完成</button>'}
+          ${editOn ? (t.done ? '<button class="t-reopen" title="恢复为未完成">恢复</button>' : '<button class="t-done" title="标记为已完成">完成</button>') : '<span class="t-ro-tag">只读显示</span>'}
+          ${editOn ? '<span class="t-resize" title="拖动调整便签大小"></span>' : ''}
         </div>
       </div>`;
     })
@@ -3328,7 +3442,7 @@ function renderTodos() {
   applyNotesVisibility();
   // 按便签真实宽高再夹一次，保证整张都在窗口里（只影响显示，不改存储，窗口拉大后回到原位）
   layer.querySelectorAll('.todo-note').forEach((el) => {
-    const c = clampNotePos({ x: Number(el.dataset.vx), y: Number(el.dataset.vy) }, el.offsetWidth || 216, el.offsetHeight || 120);
+    const c = clampNotePos({ x: Number(el.dataset.vx), y: Number(el.dataset.vy) }, el.offsetWidth || 232, el.offsetHeight || 130);
     el.style.left = `${Math.round(c.x)}px`;
     el.style.top = `${Math.round(c.y)}px`;
     bindTodoDrag(el, todos.find((x) => x.id === el.dataset.id));
@@ -3339,6 +3453,34 @@ function renderTodos() {
 function bindTodoDrag(el, t) {
   if (!t) return;
   el.addEventListener('mousedown', (e) => {
+    if (state.todoDisplayOnly) return;
+    const resizeHandle = e.target.closest('.t-resize');
+    if (resizeHandle && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const sw = el.offsetWidth;
+      const sh = el.offsetHeight;
+      const move = (ev) => {
+        const nw = Math.max(190, Math.min(520, sw + (ev.clientX - sx)));
+        const nh = Math.max(116, Math.min(480, sh + (ev.clientY - sy)));
+        el.style.width = `${Math.round(nw)}px`;
+        el.style.height = `${Math.round(nh)}px`;
+      };
+      const up = async () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        t.w = Math.round(el.offsetWidth);
+        t.h = Math.round(el.offsetHeight);
+        try {
+          await api(`/api/todos/${t.id}`, { method: 'PATCH', body: { w: t.w, h: t.h } });
+        } catch {}
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+      return;
+    }
     if (t.pinned || e.button !== 0 || e.target.closest('button') || e.target.isContentEditable) return;
     e.preventDefault();
     const noteRect = el.getBoundingClientRect();
@@ -3367,10 +3509,10 @@ function bindTodoDrag(el, t) {
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   });
-  // 双击编辑内容
+  // 双击编辑内容（仅编辑开关开启时生效）
   const text = el.querySelector('.t-text');
   text.addEventListener('dblclick', () => {
-    if (t.done) return;
+    if (t.done || state.todoEditMode === false || state.todoDisplayOnly) return;
     text.contentEditable = 'true';
     text.focus();
     const sel = document.getSelection();
@@ -3446,18 +3588,290 @@ function applyBackground(ui) {
   }
 }
 
+/* ---------------- 转换页右侧：知识库对照编辑 ---------------- */
+
+const kbSide = { files: [], note: null, editing: true, loaded: false };
+const kbSideEd = { vd: null, dirty: false, timer: 0, saving: null, path: '' };
+
+function kbSideSetSaveState(text, cls = '') {
+  const el = $('#kbSideSaveState');
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = text;
+  el.className = `kb-save-state ${cls}`;
+}
+
+async function kbSideFlushSave() {
+  if (kbSideEd.saving) return kbSideEd.saving;
+  if (!kbSideEd.vd || !kbSideEd.dirty) return;
+  clearTimeout(kbSideEd.timer);
+  const content = kbSideEd.vd.getValue();
+  const notePath = kbSideEd.path;
+  kbSideEd.dirty = false;
+  kbSideSetSaveState('保存中…', 'warn');
+  kbSideEd.saving = api('/api/kb/note', { method: 'PUT', body: { path: notePath, content } })
+    .then((r) => {
+      const saved = r.note;
+      if (kbSide.note?.path === notePath) kbSide.note = saved;
+      if (kbBrowser.note?.path === notePath) kbBrowser.note = saved;
+      if (!kbSideEd.dirty) kbSideSetSaveState('已保存', 'ok');
+    })
+    .catch((e) => {
+      kbSideEd.dirty = true;
+      kbSideSetSaveState('保存失败', 'err');
+      toast(`保存失败：${e.message}`, 'err');
+      throw e;
+    })
+    .finally(() => (kbSideEd.saving = null));
+  return kbSideEd.saving;
+}
+
+function kbSideExitEditor() {
+  clearTimeout(kbSideEd.timer);
+  try {
+    kbSideEd.vd?.destroy();
+  } catch {}
+  kbSideEd.vd = null;
+  kbSideEd.dirty = false;
+}
+
+async function mountKbSideEditor(note) {
+  const box = $('#kbSideVditor');
+  if (!box) return;
+  try {
+    await loadVditor();
+  } catch (e) {
+    box.innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!kbSide.editing || kbSide.note?.path !== note.path || !document.body.contains(box)) return;
+  const dir = note.dir || '';
+  kbSideEd.path = note.path;
+  kbSideEd.dirty = false;
+  const linkBase = `${location.origin}/kbfile/${dir ? dir.split('/').map(encodeURIComponent).join('/') + '/' : ''}`;
+  kbSideEd.vd = new window.Vditor(box, {
+    mode: 'ir',
+    lang: 'zh_CN',
+    cdn: '/vendor/vditor',
+    icon: 'ant',
+    value: note.content || '',
+    height: '100%',
+    cache: { enable: false },
+    placeholder: '对照左侧文章做笔记…（自动保存，Ctrl+S 立即保存）',
+    toolbarConfig: { pin: true },
+    toolbar: [
+      'headings', 'bold', 'italic', 'strike', '|',
+      'list', 'ordered-list', 'check', 'quote', '|',
+      'code', 'inline-code', 'link', 'table', 'upload', '|',
+      'undo', 'redo',
+    ],
+    outline: { enable: false },
+    preview: {
+      hljs: { enable: true, style: 'github', lineNumber: false },
+      math: { engine: 'KaTeX', inlineDigit: true },
+      markdown: { autoSpace: false, fixTermTypo: false, mark: true, footnotes: true, linkBase },
+    },
+    link: { isOpen: false },
+    upload: {
+      url: '/api/kb/asset',
+      fieldName: 'file[]',
+      extraData: { dir },
+      max: 20 * 1024 * 1024,
+      format: (files, text) => {
+        let r = {};
+        try { r = JSON.parse(text); } catch {}
+        const succMap = {};
+        (r.saved || []).forEach((p) => {
+          const rel = dir && p.startsWith(dir + '/') ? p.slice(dir.length + 1) : p;
+          succMap[rel.split('/').pop()] = encodeURI(rel);
+        });
+        return JSON.stringify({ msg: r.error || '', code: r.ok ? 0 : 1, data: { errFiles: r.errors || [], succMap } });
+      },
+    },
+    input: () => {
+      kbSideEd.dirty = true;
+      kbSideSetSaveState('未保存', 'warn');
+      clearTimeout(kbSideEd.timer);
+      kbSideEd.timer = setTimeout(() => kbSideFlushSave().catch(() => {}), 1200);
+    },
+    keydown: (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        kbSideFlushSave().catch(() => {});
+      }
+    },
+    after: () => {
+      kbSideSetSaveState('已保存', 'ok');
+    },
+  });
+}
+
+function renderKbSideBody() {
+  const body = $('#kbSideBody');
+  const note = kbSide.note;
+  if (!note) {
+    kbSideExitEditor();
+    $('#kbSidePath').textContent = '未选择笔记';
+    $('#kbSideSaveState').hidden = true;
+    body.innerHTML = '<div class="skeleton">请从上方选择或新建一篇知识库笔记</div>';
+    return;
+  }
+  $('#kbSidePath').textContent = note.path;
+  $('#kbSidePath').title = note.path;
+  $('#kbSideModeBtn').textContent = kbSide.editing ? '预览' : '编辑';
+  $('#kbSideInsertBtn').disabled = !kbSide.editing;
+
+  if (kbSide.editing) {
+    kbSideExitEditor();
+    body.innerHTML = '<div class="kb-vditor kb-side-vditor" id="kbSideVditor"></div>';
+    kbSideSetSaveState('加载中…');
+    mountKbSideEditor(note);
+  } else {
+    kbSideExitEditor();
+    $('#kbSideSaveState').hidden = true;
+    let md = (note.content || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+    md = md
+      .replace(/!\[\[([^\]]+)\]\]/g, '（附件：$1）')
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+      .replace(/\[\[([^\]]+)\]\]/g, '$1');
+    const base = `/kbfile/${note.dir ? note.dir.split('/').map(encodeURIComponent).join('/') + '/' : ''}`;
+    const fixSrc = (src) => (/^(https?:|data:|blob:|\/|#)/i.test(src) ? src : base + src.replace(/^\.\//, ''));
+    md = md
+      .replace(/(!\[[^\]]*\]\()\s*<?([^)\s>]+)>?/g, (m, pre, src) => pre + fixSrc(src))
+      .replace(/(<img\b[^>]*\bsrc=["'])([^"']+)/gi, (m, pre, src) => pre + fixSrc(src));
+    body.innerHTML = `<div class="kb-reader-body kb-side-preview" title="双击进入编辑">${mdLite(md)}</div>`;
+    body.querySelector('.kb-side-preview')?.addEventListener('dblclick', () => {
+      kbSide.editing = true;
+      renderKbSideBody();
+    });
+  }
+}
+
+async function openKbSideNote(relPath) {
+  if (!relPath) return;
+  if (kbSideEd.vd && kbSideEd.dirty && kbSideEd.path !== relPath) {
+    await kbSideFlushSave().catch(() => {});
+  }
+  try {
+    const { note } = await api(`/api/kb/note?path=${encodeURIComponent(relPath)}`);
+    kbSide.note = note;
+    if ($('#kbSideSelect')) $('#kbSideSelect').value = note.path;
+    renderKbSideBody();
+  } catch (e) {
+    $('#kbSideBody').innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
+  }
+}
+
+async function loadKbSide({ keep = true } = {}) {
+  try {
+    const r = await api('/api/kb/files');
+    kbSide.files = r.files || [];
+    kbSide.loaded = true;
+    const sel = $('#kbSideSelect');
+    if (!r.root) {
+      sel.innerHTML = '<option value="">API 模式（思源 / Notion）暂不支持侧栏编辑</option>';
+      kbSide.note = null;
+      renderKbSideBody();
+      return;
+    }
+    if (!kbSide.files.length) {
+      sel.innerHTML = '<option value="">知识库暂无笔记，点右侧「+ 新建」</option>';
+      kbSide.note = null;
+      renderKbSideBody();
+      return;
+    }
+    sel.innerHTML = kbSide.files
+      .map((f) => `<option value="${esc(f.path)}">${esc(f.dir ? `${f.dir} / ${f.name}` : f.name)}</option>`)
+      .join('');
+    const target =
+      (keep && kbSide.note?.path && kbSide.files.some((f) => f.path === kbSide.note.path) && kbSide.note.path) ||
+      (kbBrowser.note?.path && kbSide.files.some((f) => f.path === kbBrowser.note.path) && kbBrowser.note.path) ||
+      kbSide.files[0].path;
+    sel.value = target;
+    await openKbSideNote(target);
+  } catch (e) {
+    $('#kbSideBody').innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
+  }
+}
+
+async function createKbSideNote() {
+  const defName = state.current?.title ? `${state.current.title.slice(0, 32)} 笔记` : '阅读笔记';
+  const title = prompt('新建知识库笔记名称：', defName);
+  if (!title || !title.trim()) return;
+  const dir = kbSide.note?.dir || '';
+  const head = `# ${title.trim()}\n\n${
+    state.current
+      ? `> 来源：${state.current.title}${state.current.url ? ` (${state.current.url})` : ''}\n\n`
+      : ''
+  }`;
+  try {
+    const { note } = await api('/api/kb/note', { method: 'POST', body: { dir, title: title.trim(), content: head } });
+    kbSide.note = note;
+    kbSide.editing = true;
+    await loadKbSide({ keep: true });
+    toast(`已新建笔记：${note.name}`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function insertIntoKbSide() {
+  if (!kbSide.editing || !kbSideEd.vd) return toast('请先切换到编辑模式并打开一篇笔记', 'info');
+  const snippet = state.selection
+    ? `\n> ${state.selection.replace(/\n+/g, '\n> ')}\n\n`
+    : state.current
+    ? `\n- 参考：《${state.current.title}》${state.current.url ? ` ${state.current.url}` : ''}\n`
+    : '';
+  if (!snippet) return toast('请先在左侧选中文字或打开一篇文章', 'info');
+  kbSideEd.vd.insertValue(snippet);
+  kbSideEd.dirty = true;
+  kbSideSetSaveState('未保存', 'warn');
+  clearTimeout(kbSideEd.timer);
+  kbSideEd.timer = setTimeout(() => kbSideFlushSave().catch(() => {}), 1000);
+  toast('已插入到当前笔记', 'ok', 1400);
+}
+
+function setRightMode(mode) {
+  const next = mode === 'kb' ? 'kb' : 'ai';
+  if (state.rightMode === 'kb' && next !== 'kb' && kbSideEd.vd && kbSideEd.dirty) {
+    kbSideFlushSave().catch(() => {});
+  }
+  state.rightMode = next;
+  if (next === 'kb' && state.panels.ai === false) {
+    state.panels.ai = true;
+    try { localStorage.setItem('afPanels', JSON.stringify(state.panels)); } catch {}
+  }
+  $$('#rightModeBar .rm-tab').forEach((b) => b.classList.toggle('active', b.dataset.rmode === next));
+  $('#aiSidePanel').hidden = next !== 'ai';
+  $('#kbSidePanel').hidden = next !== 'kb';
+  $('#rightWideBtn').hidden = next !== 'kb';
+  $('#kbCompareToggle')?.classList.toggle('on', next === 'kb');
+  applyGrid();
+  if (next === 'kb') loadKbSide({ keep: true });
+}
+
 /* ---------------- 视图切换 ---------------- */
 
 /** 统一算栅格：视图决定资料库栏在不在，收起状态决定两栏显隐（Obsidian 式可收起） */
 function applyGrid() {
   const showList = state.view === 'convert' && state.panels.list !== false;
   const showAi = state.panels.ai !== false;
+  const inConvertKb = state.view === 'convert' && state.rightMode === 'kb';
+  const rightW = inConvertKb && state.rightWide ? '540px' : inConvertKb ? '420px' : '372px';
   $('#listPane').style.display = state.view === 'convert' ? (showList ? '' : 'none') : 'none';
   $('#aiPane').style.display = showAi ? '' : 'none';
+  $('#rightModeBar').hidden = state.view !== 'convert';
+  if (state.view !== 'convert' && state.rightMode === 'kb') {
+    $('#aiSidePanel').hidden = false;
+    $('#kbSidePanel').hidden = true;
+  } else if (state.view === 'convert') {
+    $('#aiSidePanel').hidden = state.rightMode !== 'ai';
+    $('#kbSidePanel').hidden = state.rightMode !== 'kb';
+  }
   const cols = ['66px'];
   if (showList) cols.push('306px');
   cols.push('minmax(0, 1fr)');
-  if (showAi) cols.push('372px');
+  if (showAi) cols.push(rightW);
   document.querySelector('.app').style.gridTemplateColumns = cols.join(' ');
   // 顶栏的两个收起按钮：左侧按当前页面控制（转换页=资料库栏，知识库页=目录树，其它页隐藏）
   const lt = $('#tbListToggle');
@@ -3490,11 +3904,14 @@ function togglePanel(which) {
 }
 
 function switchView(view) {
-  // 离开知识库时正在编辑：自动保存并退回阅读视图
+  // 离开转换页或知识库时正在编辑：自动保存
   if (kbBrowser.editing && view !== 'knowledge') {
     kbFlushSave().catch(() => {});
     kbExitEditor();
     renderKbReader();
+  }
+  if (view !== 'convert' && kbSideEd.vd && kbSideEd.dirty) {
+    kbSideFlushSave().catch(() => {});
   }
   state.view = view;
   $('#selToolbar').hidden = true;
@@ -3726,7 +4143,6 @@ function bind() {
         toast(err.message, 'err');
       }
     } else if (e.target.closest('.t-del')) {
-      if (!confirm('删除这条便签？')) return;
       try {
         await api(`/api/todos/${t.id}`, { method: 'DELETE' });
         state.todos = state.todos.filter((x) => x.id !== t.id);
@@ -3748,10 +4164,31 @@ function bind() {
   $('#clearDoneTodo').onclick = async () => {
     const done = (state.todos || []).filter((t) => t.done);
     if (!done.length) return;
-    if (!confirm(`清空 ${done.length} 条已完成的便签？`)) return;
     await Promise.allSettled(done.map((t) => api(`/api/todos/${t.id}`, { method: 'DELETE' })));
     loadTodos();
   };
+  $('#desktopTodoBtn').onclick = toggleDesktopTodo;
+  $('#todoEditToggle').onclick = async () => {
+    if (state.todoDisplayOnly) {
+      await setTodoDisplayOnly(false);
+    }
+    state.todoEditMode = state.todoEditMode === false;
+    try { localStorage.setItem('af.todoEditMode', state.todoEditMode ? '1' : '0'); } catch {}
+    if (state.desktopTodo?.open && window.afNative?.setDesktopTodoState) {
+      state.desktopTodo = await window.afNative.setDesktopTodoState({ editable: state.todoEditMode });
+    }
+    renderTodos();
+    syncTodoControls();
+  };
+  $('#todoDisplayOnlyBtn').onclick = () => setTodoDisplayOnly(!isDisplayOnlyActive());
+  $('#tbTodoLock').onclick = () => setTodoDisplayOnly(false);
+  if (window.afNative?.onDesktopTodoState) {
+    window.afNative.onDesktopTodoState((s) => {
+      state.desktopTodo = s;
+      state.todoDisplayOnly = Boolean(s?.clickThrough);
+      syncTodoControls();
+    });
+  }
 
   // 窗口变了大小，把便签重新锚定回可见范围
   window.addEventListener('resize', () => {
@@ -3782,8 +4219,26 @@ function bind() {
   }
   $('#titlebar').addEventListener('dblclick', (e) => e.preventDefault());
 
-  // 排版预览的标题大纲开关
+  // 排版预览的标题大纲开关 & 知识库对照开关
   $('#outlineToggle').onclick = () => setDocOutlineOpen(!state.outlineOpen);
+  $('#kbCompareToggle').onclick = () => setRightMode(state.rightMode === 'kb' ? 'ai' : 'kb');
+  $$('#rightModeBar .rm-tab').forEach((b) => (b.onclick = () => setRightMode(b.dataset.rmode)));
+  $('#rightWideBtn').onclick = () => {
+    state.rightWide = !state.rightWide;
+    try { localStorage.setItem('af.rightWide', state.rightWide ? '1' : '0'); } catch {}
+    $('#rightWideBtn').classList.toggle('on', state.rightWide);
+    applyGrid();
+  };
+  $('#rightWideBtn').classList.toggle('on', state.rightWide);
+  $('#kbSideSelect').onchange = (e) => openKbSideNote(e.target.value);
+  $('#kbSideRefreshBtn').onclick = () => loadKbSide({ keep: true });
+  $('#kbSideNewBtn').onclick = createKbSideNote;
+  $('#kbSideInsertBtn').onclick = insertIntoKbSide;
+  $('#kbSideModeBtn').onclick = async () => {
+    if (kbSide.editing && kbSideEd.dirty) await kbSideFlushSave().catch(() => {});
+    kbSide.editing = !kbSide.editing;
+    renderKbSideBody();
+  };
 
   // 相关文章：来源 / 时间 / 排序，改了立即重搜
   try {
@@ -3849,15 +4304,19 @@ function bind() {
   bindKbDrop();
   // 关窗口 / 刷新时还有没存的编辑：用 keepalive 请求兜底写回
   window.addEventListener('beforeunload', () => {
-    if (!kbEd.vd || !kbEd.dirty) return;
-    try {
-      fetch('/api/kb/note', {
-        method: 'PUT',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: kbEd.path, content: kbEd.vd.getValue() }),
-      });
-    } catch {}
+    const saveKeepalive = (ed) => {
+      if (!ed.vd || !ed.dirty) return;
+      try {
+        fetch('/api/kb/note', {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: ed.path, content: ed.vd.getValue() }),
+        });
+      } catch {}
+    };
+    saveKeepalive(kbEd);
+    saveKeepalive(kbSideEd);
   });
   // 文件拖到别处时别让窗口直接跳去打开它
   document.addEventListener('dragover', (e) => e.preventDefault());
@@ -3953,6 +4412,11 @@ async function init() {
     const st = await api('/api/status');
     state.status = st;
     state.presets = st.presets || [];
+    state.todoDisplayOnly = Boolean(st.ui?.notesReadOnly);
+    if (window.afNative?.getDesktopTodoState) {
+      state.desktopTodo = await window.afNative.getDesktopTodoState().catch(() => null);
+      if (state.desktopTodo?.clickThrough) state.todoDisplayOnly = true;
+    }
     refreshAiBadge(st.ai);
     applyBackground(st.ui);
     const ver = $('#afVersion');

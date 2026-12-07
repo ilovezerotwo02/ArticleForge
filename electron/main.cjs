@@ -4,7 +4,7 @@
  * - 数据写到 %APPDATA%/ArticleForge/data，不污染安装目录
  * - 监控命中走系统通知，外链走系统浏览器，托盘常驻
  */
-const { app, BrowserWindow, Menu, Tray, shell, nativeImage, Notification, dialog, screen, ipcMain, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, Tray, shell, nativeImage, Notification, dialog, screen, ipcMain, clipboard, globalShortcut } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -14,9 +14,204 @@ const ROOT = path.join(__dirname, '..');
 const SHOT = process.env.AF_SHOT || '';
 
 let win = null;
+let todoWin = null;
 const TITLEBAR_H = 38;
 let tray = null;
 let serverPort = 0;
+let isQuitting = false;
+const START_HIDDEN = process.argv.includes('--hidden');
+
+const DEFAULT_DESKTOP_TODO = {
+  open: false,
+  x: null,
+  y: null,
+  width: 310,
+  height: 400,
+  pinned: false,
+  alwaysOnTop: true,
+  editable: false,
+  clickThrough: false,
+  opacity: 0.76,
+  theme: 'frosted',
+};
+
+function readSettingsRaw() {
+  try {
+    const dir = process.env.AF_DATA_DIR || path.join(ROOT, 'data');
+    return JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeSettingsPatch(patch) {
+  try {
+    const dir = process.env.AF_DATA_DIR || path.join(ROOT, 'data');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'settings.json');
+    const cur = readSettingsRaw();
+    const next = {
+      ...cur,
+      ...patch,
+      app: { ...(cur.app || {}), ...(patch.app || {}) },
+      ui: {
+        ...(cur.ui || {}),
+        ...(patch.ui || {}),
+        desktopTodo: {
+          ...DEFAULT_DESKTOP_TODO,
+          ...(cur.ui?.desktopTodo || {}),
+          ...(patch.ui?.desktopTodo || {}),
+        },
+      },
+    };
+    fs.writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+function getAutoLaunchExe() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+}
+
+function getAutoLaunchInfo() {
+  const s = readSettingsRaw();
+  let sysOpen = Boolean(s.app?.autoLaunch);
+  try {
+    const login = app.getLoginItemSettings({ path: getAutoLaunchExe() });
+    if (typeof login?.openAtLogin === 'boolean') sysOpen = login.openAtLogin;
+  } catch {}
+  return {
+    supported: process.platform === 'win32' || process.platform === 'darwin',
+    openAtLogin: sysOpen,
+    startMinimized: Boolean(s.app?.startMinimized),
+    exePath: getAutoLaunchExe(),
+  };
+}
+
+function applyAutoLaunch(enabled, startMinimized = false) {
+  const openAtLogin = Boolean(enabled);
+  const minimized = Boolean(startMinimized);
+  const exePath = getAutoLaunchExe();
+  try {
+    app.setLoginItemSettings({
+      openAtLogin,
+      path: exePath,
+      args: openAtLogin && minimized ? ['--hidden'] : [],
+    });
+  } catch {}
+  writeSettingsPatch({ app: { autoLaunch: openAtLogin, startMinimized: minimized } });
+  refreshTrayMenu();
+  return getAutoLaunchInfo();
+}
+
+function getDesktopTodoState() {
+  const s = readSettingsRaw();
+  return { ...DEFAULT_DESKTOP_TODO, ...(s.ui?.desktopTodo || {}) };
+}
+
+function broadcastDesktopTodoState(state) {
+  for (const w of [win, todoWin]) {
+    if (w && !w.isDestroyed()) {
+      w.webContents.send('af:desktop-todo-changed', state);
+    }
+  }
+  refreshTrayMenu();
+}
+
+function syncDesktopTodoShortcut(clickThrough) {
+  try {
+    globalShortcut.unregister('CommandOrControl+Shift+L');
+    if (clickThrough && todoWin && !todoWin.isDestroyed()) {
+      globalShortcut.register('CommandOrControl+Shift+L', () => {
+        setDesktopTodoState({ clickThrough: false });
+      });
+    }
+  } catch {}
+}
+
+function applyDesktopTodoWindow(state) {
+  if (!state.open) {
+    syncDesktopTodoShortcut(false);
+    if (todoWin && !todoWin.isDestroyed()) todoWin.close();
+    return;
+  }
+  if (!todoWin || todoWin.isDestroyed()) {
+    const wa = screen.getPrimaryDisplay().workArea;
+    const w = Math.max(240, Math.min(680, Number(state.width) || 310));
+    const h = Math.max(180, Math.min(820, Number(state.height) || 400));
+    const x = Number.isFinite(state.x) ? Math.min(Math.max(wa.x, state.x), wa.x + wa.width - w) : wa.x + wa.width - w - 28;
+    const y = Number.isFinite(state.y) ? Math.min(Math.max(wa.y, state.y), wa.y + wa.height - h) : wa.y + 44;
+
+    todoWin = new BrowserWindow({
+      width: w,
+      height: h,
+      x,
+      y,
+      minWidth: 240,
+      minHeight: 180,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: !state.clickThrough,
+      movable: !state.pinned && !state.clickThrough,
+      skipTaskbar: true,
+      alwaysOnTop: Boolean(state.alwaysOnTop),
+      backgroundColor: '#00000000',
+      icon: path.join(ROOT, 'build', 'icon.png'),
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: false,
+        preload: path.join(__dirname, 'preload.cjs'),
+      },
+    });
+    todoWin.loadURL(`http://127.0.0.1:${serverPort}/desktop-todo.html`);
+
+    let boundsTimer = 0;
+    const saveBounds = () => {
+      clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(() => {
+        if (!todoWin || todoWin.isDestroyed()) return;
+        const b = todoWin.getBounds();
+        const cur = getDesktopTodoState();
+        writeSettingsPatch({ ui: { desktopTodo: { ...cur, x: b.x, y: b.y, width: b.width, height: b.height } } });
+      }, 240);
+    };
+    todoWin.on('move', saveBounds);
+    todoWin.on('resize', saveBounds);
+    todoWin.on('closed', () => {
+      clearTimeout(boundsTimer);
+      todoWin = null;
+      syncDesktopTodoShortcut(false);
+    });
+  }
+
+  try {
+    todoWin.setAlwaysOnTop(Boolean(state.alwaysOnTop), 'floating');
+    todoWin.setMovable(!state.pinned && !state.clickThrough);
+    todoWin.setResizable(!state.clickThrough);
+    todoWin.setIgnoreMouseEvents(Boolean(state.clickThrough));
+    if (Number.isFinite(state.width) && Number.isFinite(state.height) && !todoWin.isDestroyed()) {
+      const b = todoWin.getBounds();
+      if (Math.abs(b.width - state.width) > 2 || Math.abs(b.height - state.height) > 2) {
+        todoWin.setSize(Math.max(240, Math.round(state.width)), Math.max(180, Math.round(state.height)));
+      }
+    }
+  } catch {}
+  syncDesktopTodoShortcut(Boolean(state.clickThrough));
+}
+
+function setDesktopTodoState(patch) {
+  const cur = getDesktopTodoState();
+  const next = { ...cur, ...(patch || {}) };
+  if (next.clickThrough) next.editable = false;
+  writeSettingsPatch({ ui: { desktopTodo: next } });
+  applyDesktopTodoWindow(next);
+  broadcastDesktopTodoState(next);
+  return next;
+}
 
 // 少数环境（虚拟机 / 远程桌面 / 沙箱）GPU 进程会崩溃，用软件渲染更稳
 app.disableHardwareAcceleration();
@@ -110,6 +305,8 @@ async function start() {
   try {
     createTray();
   } catch {}
+  const dtState = getDesktopTodoState();
+  if (dtState.open) applyDesktopTodoWindow(dtState);
   listenWatchEvents();
 
   if (SHOT) {
@@ -153,8 +350,10 @@ function createWindow() {
   });
 
   win.once('ready-to-show', () => {
-    win.show();
-    if (!SHOT) win.focus();
+    if (!START_HIDDEN) {
+      win.show();
+      if (!SHOT) win.focus();
+    }
   });
 
   win.loadURL(`http://127.0.0.1:${serverPort}/`);
@@ -184,6 +383,10 @@ function createWindow() {
 
   win.on('closed', () => {
     win = null;
+    if (todoWin && !todoWin.isDestroyed()) {
+      isQuitting = true;
+      todoWin.destroy();
+    }
   });
 }
 
@@ -309,6 +512,11 @@ ipcMain.handle('af:clip-write', (e, text) => {
 });
 ipcMain.handle('af:clip-read', () => clipboard.readText());
 
+ipcMain.handle('af:get-autolaunch', () => getAutoLaunchInfo());
+ipcMain.handle('af:set-autolaunch', (e, opts) => applyAutoLaunch(opts?.openAtLogin, opts?.startMinimized));
+ipcMain.handle('af:desktop-todo-get', () => getDesktopTodoState());
+ipcMain.handle('af:desktop-todo-set', (e, patch) => setDesktopTodoState(patch));
+
 function createMenu() {
   const dataDir = process.env.AF_DATA_DIR;
   const template = [
@@ -369,21 +577,48 @@ function createMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function refreshTrayMenu() {
+  if (!tray) return;
+  const dt = getDesktopTodoState();
+  const al = getAutoLaunchInfo();
+  const items = [
+    { label: '显示主窗口', click: () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } else createWindow(); } },
+    { label: '隐藏主窗口到托盘', click: () => { if (win && !win.isDestroyed()) win.hide(); } },
+    { type: 'separator' },
+    {
+      label: dt.open ? '关闭桌面待办浮窗' : '开启 Mac 桌面待办浮窗',
+      click: () => setDesktopTodoState({ open: !dt.open }),
+    },
+    ...(dt.open
+      ? [
+          {
+            label: dt.clickThrough ? '✓ 已开启只显示防触碰（点此解锁）' : '开启只显示防触碰（鼠标穿透）',
+            click: () => setDesktopTodoState({ clickThrough: !dt.clickThrough }),
+          },
+        ]
+      : []),
+    {
+      label: '开机自动启动',
+      type: 'checkbox',
+      checked: al.openAtLogin,
+      click: (menuItem) => applyAutoLaunch(menuItem.checked, al.startMinimized),
+    },
+    { type: 'separator' },
+    { label: '打开导出目录', click: () => shell.openPath(path.join(process.env.AF_DATA_DIR, 'exports')) },
+    { type: 'separator' },
+    { label: '退出', click: () => { isQuitting = true; app.quit(); } },
+  ];
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
 function createTray() {
   const iconPath = path.join(ROOT, 'build', 'icon.png');
   if (!fs.existsSync(iconPath)) return;
   const img = nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 });
   tray = new Tray(img);
   tray.setToolTip('ArticleForge');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '显示主窗口', click: () => (win ? win.show() : createWindow()) },
-      { label: '打开导出目录', click: () => shell.openPath(path.join(process.env.AF_DATA_DIR, 'exports')) },
-      { type: 'separator' },
-      { label: '退出', click: () => app.quit() },
-    ])
-  );
-  tray.on('click', () => (win ? win.show() : createWindow()));
+  refreshTrayMenu();
+  tray.on('click', () => (win ? (win.show(), win.focus()) : createWindow()));
 }
 
 /* ---------------- 监控命中 → 系统通知 ---------------- */
@@ -432,6 +667,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async () => {
+  isQuitting = true;
+  try {
+    globalShortcut.unregisterAll();
+  } catch {}
   try {
     const m = await importEsm(path.join(ROOT, 'src/fetchPage.js'));
     await m.closeBrowser();

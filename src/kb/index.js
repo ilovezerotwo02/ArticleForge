@@ -308,6 +308,17 @@ export function kbSaveNote(rel, content) {
   return kbReadNote(rel);
 }
 
+/** 在指定目录新建一篇 Markdown 笔记 */
+export function kbCreateNote(relDir, title, content = '') {
+  const { root, abs } = kbResolveDir(relDir);
+  const base = safeBase(title || '新笔记');
+  const target = uniquePath(abs, base, '.md');
+  const body = content ? String(content) : `# ${title || base}\n\n`;
+  fs.writeFileSync(target, body, 'utf8');
+  const rel = path.relative(root, target).split(path.sep).join('/');
+  return kbReadNote(rel);
+}
+
 /** 把相对目录解析成库内绝对目录（不存在就建），挡住越权 */
 function kbResolveDir(relDir) {
   const root = kbRootDir();

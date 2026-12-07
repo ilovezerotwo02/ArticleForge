@@ -27,6 +27,10 @@
       <svg viewBox="0 0 24 24"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
       <span>待办</span><i class="rail-count" id="todoRailCount" hidden></i>
     </button>
+    <button class="tb-btn tb-lock-pill" id="tbTodoLock" hidden title="桌面/应用待办已开启「只显示防触碰」锁定，点此解锁">
+      <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <span>解锁防触碰</span>
+    </button>
     <button class="tb-btn" id="tbNotesToggle" title="隐藏 / 显示便签">
       <svg class="eye-on" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
       <svg class="eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9"/><path d="M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
@@ -129,6 +133,9 @@
       <button class="tab" data-tab="related">相关文章</button>
       <div class="tabs-spacer"></div>
       <span class="zoom-hint">选中正文可提问</span>
+      <button class="tab outline-toggle" id="kbCompareToggle" title="在右侧打开知识库，边看文章边对照编辑笔记">
+        <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/></svg> 知识库对照
+      </button>
       <button class="tab outline-toggle" id="outlineToggle" title="显示 / 隐藏标题大纲">
         <svg viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M12 18h8"/></svg> 大纲
       </button>
@@ -272,11 +279,14 @@
     <section class="view" id="viewTodo" hidden>
       <div class="page-head">
         <h1>待办便签</h1>
-        <p>便签可拖到窗口任意位置，切换页面后仍然显示；固定后位置不再改变</p>
+        <p>Mac 半透明毛玻璃风格便签：支持桌面独立浮窗、固定位置、自由调整大小、编辑开关与「只显示防触碰」锁定（快捷键 Ctrl+Shift+L 解锁）</p>
       </div>
       <div class="todo-bar">
         <input id="todoInput" type="text" placeholder="新便签，按回车添加" maxlength="200">
         <button class="btn primary" id="addTodoBtn">添加便签</button>
+        <button class="btn" id="desktopTodoBtn" title="在 Windows 桌面上打开独立的 Mac 透明磨砂待办浮窗">桌面浮窗</button>
+        <button class="btn" id="todoEditToggle" title="开启或关闭便签编辑功能，关闭后防止误删误改">编辑：开</button>
+        <button class="btn" id="todoDisplayOnlyBtn" title="开启「只显示」防触碰模式：桌面浮窗鼠标穿透、应用内便签锁定不可触碰">只显示防触碰</button>
         <button class="btn ghost" id="toggleNotesBtn" title="隐藏后便签只在待办页显示，其它页面不再漂浮">隐藏便签</button>
         <button class="btn ghost" id="clearDoneTodo" title="删除所有已打勾的便签">清空已完成</button>
       </div>
@@ -318,41 +328,76 @@
     </section>
   </main>
 
-  <!-- AI 侧栏 -->
+  <!-- 右侧栏：阅读助手 + 转换页知识库对照编辑 -->
   <aside class="ai-pane" id="aiPane">
-    <div class="ai-head">
-      <div class="ai-title">
-        <span class="ai-dot" id="aiDot"></span> 阅读助手
-        <span class="ai-model" id="aiModel">未配置</span>
+    <div class="right-mode-bar" id="rightModeBar">
+      <div class="right-mode-tabs">
+        <button class="rm-tab active" data-rmode="ai">阅读助手</button>
+        <button class="rm-tab" data-rmode="kb">知识库对照</button>
       </div>
-      <button class="icon-btn" id="clearChat" title="清空对话">
-        <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>
-      </button>
-    </div>
-    <div class="chat" id="chat"></div>
-    <div class="quick-asks" id="quickAsks">
-      <button data-q="用三句话总结这篇文章">总结全文</button>
-      <button data-q="这篇文章的核心知识点有哪些？按重要程度排序">提炼知识点</button>
-      <button data-q="把文中的命令和代码解释一遍，说明每个参数的作用">解释代码</button>
-      <button data-q="这篇文章有哪些值得深挖的方向？给出下一步学习路径">深挖方向</button>
-    </div>
-    <div class="composer">
-      <!-- 选中的文字直接显示在输入框里（引用块），发送时一起带上 -->
-      <div class="ai-context" id="aiContext" hidden>
-        <div class="ctx-label"><span id="ctxLabel">引用选中内容</span><button class="ctx-close" id="ctxClose" title="移除引用">×</button></div>
-        <div class="ctx-text" id="ctxText"></div>
+      <div class="right-mode-actions">
+        <button class="icon-btn" id="rightWideBtn" hidden title="加宽 / 还原右侧栏，方便对照编辑知识库">
+          <svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg>
+        </button>
       </div>
-      <textarea id="composer" rows="1" placeholder="提问，Enter 发送"></textarea>
-      <button class="send-btn" id="sendBtn" title="发送">
-        <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-3-7z"/></svg>
-      </button>
     </div>
-    <div class="ai-foot">
-      <button class="ghost-btn" id="organizeBtn">
-        <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/></svg>
-        整理并写入知识库
-      </button>
-      <span class="ai-hint" id="aiHint">未打开文章</span>
+
+    <div class="right-panel" id="aiSidePanel">
+      <div class="ai-head">
+        <div class="ai-title">
+          <span class="ai-dot" id="aiDot"></span> 阅读助手
+          <span class="ai-model" id="aiModel">未配置</span>
+        </div>
+        <button class="icon-btn" id="clearChat" title="清空对话">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>
+        </button>
+      </div>
+      <div class="chat" id="chat"></div>
+      <div class="quick-asks" id="quickAsks">
+        <button data-q="用三句话总结这篇文章">总结全文</button>
+        <button data-q="这篇文章的核心知识点有哪些？按重要程度排序">提炼知识点</button>
+        <button data-q="把文中的命令和代码解释一遍，说明每个参数的作用">解释代码</button>
+        <button data-q="这篇文章有哪些值得深挖的方向？给出下一步学习路径">深挖方向</button>
+      </div>
+      <div class="composer">
+        <!-- 选中的文字直接显示在输入框里（引用块），发送时一起带上 -->
+        <div class="ai-context" id="aiContext" hidden>
+          <div class="ctx-label"><span id="ctxLabel">引用选中内容</span><button class="ctx-close" id="ctxClose" title="移除引用">×</button></div>
+          <div class="ctx-text" id="ctxText"></div>
+        </div>
+        <textarea id="composer" rows="1" placeholder="提问，Enter 发送"></textarea>
+        <button class="send-btn" id="sendBtn" title="发送">
+          <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-3-7z"/></svg>
+        </button>
+      </div>
+      <div class="ai-foot">
+        <button class="ghost-btn" id="organizeBtn">
+          <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/></svg>
+          整理并写入知识库
+        </button>
+        <span class="ai-hint" id="aiHint">未打开文章</span>
+      </div>
+    </div>
+
+    <div class="right-panel" id="kbSidePanel" hidden>
+      <div class="kb-side-bar">
+        <select id="kbSideSelect" title="选择要对照编辑的知识库笔记"></select>
+        <button class="btn sm" id="kbSideNewBtn" title="在知识库新建一篇笔记">+ 新建</button>
+        <button class="icon-btn" id="kbSideRefreshBtn" title="刷新笔记列表">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="kb-side-meta">
+        <span class="kb-side-path" id="kbSidePath">未选择笔记</span>
+        <span class="kb-save-state" id="kbSideSaveState" hidden>已保存</span>
+        <div style="margin-left:auto;display:flex;gap:4px">
+          <button class="btn sm" id="kbSideInsertBtn" title="把当前选中文字或文章标题链接插入到正在编辑的笔记里">插入引用</button>
+          <button class="btn sm primary" id="kbSideModeBtn" title="在「编辑」与「预览」之间切换">预览</button>
+        </div>
+      </div>
+      <div class="kb-side-body" id="kbSideBody">
+        <div class="skeleton">请先选择或新建一篇知识库笔记</div>
+      </div>
     </div>
   </aside>
 </div>

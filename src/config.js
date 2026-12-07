@@ -118,6 +118,11 @@ const DEFAULTS = {
     executablePath: '',
     headless: true,
   },
+  // 应用行为（桌面版开机自启动等）
+  app: {
+    autoLaunch: false,
+    startMinimized: false,
+  },
   // 个性化：自定义背景图（上传到本机 media 目录）与各项画面参数
   ui: {
     background: '',
@@ -126,6 +131,20 @@ const DEFAULTS = {
     panel: 0.66, // 面板浓度：半透明面板的白色不透明度 0.2~1
     saturate: 1, // 背景饱和度 0~2
     fit: 'cover', // 图片填充：cover / contain / fill / center
+    notesReadOnly: false, // 便签「只显示」防触碰模式
+    desktopTodo: {
+      open: false,
+      x: null,
+      y: null,
+      width: 310,
+      height: 400,
+      pinned: false,
+      alwaysOnTop: true,
+      editable: false,
+      clickThrough: false,
+      opacity: 0.76,
+      theme: 'frosted',
+    },
   },
 };
 

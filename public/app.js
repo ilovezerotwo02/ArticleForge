@@ -27,8 +27,20 @@ const state = {
   tagFilter: '',
   collapsedFolders: new Set(JSON.parse(localStorage.getItem('af.collapsedFolders') || '[]')),
   todos: [],
-  // 两侧面板收起状态（Obsidian 式），记忆在 localStorage
+  // 两侧面板收起状态与宽度（Obsidian 式），记忆在 localStorage
   panels: { list: true, ai: true },
+  panelWidths: (() => {
+    try {
+      const w = JSON.parse(localStorage.getItem('afPanelWidths') || 'null');
+      return {
+        list: Math.min(540, Math.max(240, Number(w?.list) || 306)),
+        ai: Math.min(720, Math.max(300, Number(w?.ai) || 372)),
+        kbSide: Math.min(780, Math.max(340, Number(w?.kbSide) || 440)),
+      };
+    } catch {
+      return { list: 306, ai: 372, kbSide: 440 };
+    }
+  })(),
   rightMode: 'ai', // 'ai' | 'kb'（转换页右侧可切换「阅读助手 / 知识库对照」）
   rightWide: localStorage.getItem('af.rightWide') === '1',
   todoEditMode: localStorage.getItem('af.todoEditMode') !== '0',
@@ -3433,7 +3445,7 @@ function renderTodos() {
         </div>
         <div class="t-text" title="${editOn ? '双击编辑内容' : '只读中（打开编辑开关可改）'}">${esc(t.text)}</div>
         <div class="todo-foot">
-          ${editOn ? (t.done ? '<button class="t-reopen" title="恢复为未完成">恢复</button>' : '<button class="t-done" title="标记为已完成">完成</button>') : '<span class="t-ro-tag">只读显示</span>'}
+          ${editOn ? (t.done ? '<button class="t-reopen" title="恢复为未完成">恢复</button>' : '<button class="t-done" title="标记为已完成">完成</button>') : ''}
           ${editOn ? '<span class="t-resize" title="拖动调整便签大小"></span>' : ''}
         </div>
       </div>`;
@@ -3588,9 +3600,9 @@ function applyBackground(ui) {
   }
 }
 
-/* ---------------- 转换页右侧：知识库对照编辑 ---------------- */
+/* ---------------- 转换页右侧：知识库对照编辑（带与知识库一致的目录树） ---------------- */
 
-const kbSide = { files: [], note: null, editing: true, loaded: false };
+const kbSide = { files: [], filter: '', expanded: new Set(), note: null, editing: true, loaded: false, treeOpen: true, root: '' };
 const kbSideEd = { vd: null, dirty: false, timer: 0, saving: null, path: '' };
 
 function kbSideSetSaveState(text, cls = '') {
@@ -3747,6 +3759,51 @@ function renderKbSideBody() {
   }
 }
 
+function applyKbSideTreeOpen() {
+  const box = $('#kbSideTree');
+  const btn = $('#kbSideTreeToggle');
+  if (box) box.hidden = !kbSide.treeOpen;
+  if (btn) btn.classList.toggle('on', kbSide.treeOpen);
+}
+
+function renderKbSideTree() {
+  const box = $('#kbSideTree');
+  if (!box) return;
+  applyKbSideTreeOpen();
+  if (!kbSide.root) {
+    box.innerHTML = '<div class="skeleton">当前知识库是 API 模式（思源 / Notion），暂不支持侧栏树浏览</div>';
+    return;
+  }
+  const q = kbSide.filter.trim().toLowerCase();
+  let files = kbSide.files;
+  if (q) files = files.filter((f) => f.name.toLowerCase().includes(q) || (f.dir || '').toLowerCase().includes(q));
+  const tree = kbTreeOf(files);
+  const filtering = Boolean(q);
+  const rows = [];
+  const walk = (node, depth) => {
+    for (const [key, d] of [...node.dirs.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, 'zh-CN'))) {
+      const open = filtering || kbSide.expanded.has(key);
+      rows.push(
+        `<div class="kb-row dir" data-side-dir="${esc(key)}" style="padding-left:${8 + depth * 14}px">
+          <span class="tw">${open ? '▾' : '▸'}</span>${IC.folder}<span class="dn">${esc(d.name)}</span><i>${kbCountAll(d)}</i>
+        </div>`
+      );
+      if (open) walk(d, depth + 1);
+    }
+    for (const f of node.files) {
+      rows.push(
+        `<div class="kb-row file ${kbSide.note?.path === f.path ? 'active' : ''}" data-side-path="${esc(f.path)}" title="${esc(f.path)}" style="padding-left:${8 + depth * 14 + 16}px">
+          ${IC.file}<span class="fn">${esc(f.name)}</span><span class="when">${f.mtime ? new Date(f.mtime).toLocaleDateString('zh-CN') : ''}</span>
+        </div>`
+      );
+    }
+  };
+  walk(tree, 0);
+  box.innerHTML =
+    rows.join('') ||
+    `<div class="skeleton">${kbSide.files.length ? '没有匹配的笔记' : '知识库里还没有 md 笔记，点「+ 新建」'}</div>`;
+}
+
 async function openKbSideNote(relPath) {
   if (!relPath) return;
   if (kbSideEd.vd && kbSideEd.dirty && kbSideEd.path !== relPath) {
@@ -3755,7 +3812,11 @@ async function openKbSideNote(relPath) {
   try {
     const { note } = await api(`/api/kb/note?path=${encodeURIComponent(relPath)}`);
     kbSide.note = note;
-    if ($('#kbSideSelect')) $('#kbSideSelect').value = note.path;
+    if (note.dir) {
+      const parts = note.dir.split('/').filter(Boolean);
+      parts.forEach((_, i) => kbSide.expanded.add(parts.slice(0, i + 1).join('/')));
+    }
+    renderKbSideTree();
     renderKbSideBody();
   } catch (e) {
     $('#kbSideBody').innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
@@ -3766,53 +3827,68 @@ async function loadKbSide({ keep = true } = {}) {
   try {
     const r = await api('/api/kb/files');
     kbSide.files = r.files || [];
-    kbSide.loaded = true;
-    const sel = $('#kbSideSelect');
-    if (!r.root) {
-      sel.innerHTML = '<option value="">API 模式（思源 / Notion）暂不支持侧栏编辑</option>';
+    kbSide.root = r.root || '';
+    if (!kbSide.loaded) {
+      kbSide.expanded = new Set(
+        [...new Set(kbSide.files.map((f) => (f.dir || '').split('/')[0]))].filter(Boolean)
+      );
+      kbSide.loaded = true;
+    }
+    renderKbSideTree();
+    if (!r.root || !kbSide.files.length) {
       kbSide.note = null;
       renderKbSideBody();
       return;
     }
-    if (!kbSide.files.length) {
-      sel.innerHTML = '<option value="">知识库暂无笔记，点右侧「+ 新建」</option>';
-      kbSide.note = null;
-      renderKbSideBody();
-      return;
-    }
-    sel.innerHTML = kbSide.files
-      .map((f) => `<option value="${esc(f.path)}">${esc(f.dir ? `${f.dir} / ${f.name}` : f.name)}</option>`)
-      .join('');
     const target =
       (keep && kbSide.note?.path && kbSide.files.some((f) => f.path === kbSide.note.path) && kbSide.note.path) ||
       (kbBrowser.note?.path && kbSide.files.some((f) => f.path === kbBrowser.note.path) && kbBrowser.note.path) ||
       kbSide.files[0].path;
-    sel.value = target;
     await openKbSideNote(target);
   } catch (e) {
     $('#kbSideBody').innerHTML = `<div class="skeleton">${esc(e.message)}</div>`;
   }
 }
 
-async function createKbSideNote() {
+function createKbSideNote() {
+  if (!kbSide.root) return toast('当前知识库不支持应用内新建笔记', 'err');
   const defName = state.current?.title ? `${state.current.title.slice(0, 32)} 笔记` : '阅读笔记';
-  const title = prompt('新建知识库笔记名称：', defName);
-  if (!title || !title.trim()) return;
-  const dir = kbSide.note?.dir || '';
-  const head = `# ${title.trim()}\n\n${
-    state.current
-      ? `> 来源：${state.current.title}${state.current.url ? ` (${state.current.url})` : ''}\n\n`
-      : ''
-  }`;
-  try {
-    const { note } = await api('/api/kb/note', { method: 'POST', body: { dir, title: title.trim(), content: head } });
-    kbSide.note = note;
-    kbSide.editing = true;
-    await loadKbSide({ keep: true });
-    toast(`已新建笔记：${note.name}`, 'ok');
-  } catch (e) {
-    toast(e.message, 'err');
-  }
+  const defDir = kbSide.note?.dir || '';
+  openModal(`
+    <h2>新建知识库笔记</h2>
+    <p class="sub">${defDir ? `将创建在目录：${esc(defDir)}` : '将创建在知识库根目录'}</p>
+    <div class="field"><label>笔记名称</label><input type="text" id="newKbSideName" value="${esc(defName)}" placeholder="输入笔记名称"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn primary" id="confirmNewKbSide">创建并编辑</button>
+    </div>
+  `);
+  const inp = $('#newKbSideName');
+  setTimeout(() => {
+    inp?.focus();
+    inp?.select();
+  }, 30);
+  const submit = async () => {
+    const title = inp?.value.trim();
+    if (!title) return toast('请输入笔记名称', 'err');
+    const head = `# ${title}\n\n${
+      state.current
+        ? `> 来源：${state.current.title}${state.current.url ? ` (${state.current.url})` : ''}\n\n`
+        : ''
+    }`;
+    try {
+      const { note } = await api('/api/kb/note', { method: 'POST', body: { dir: defDir, title, content: head } });
+      closeModal();
+      kbSide.note = note;
+      kbSide.editing = true;
+      await loadKbSide({ keep: true });
+      toast(`已新建笔记：${note.name}`, 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('#confirmNewKbSide').onclick = submit;
+  inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
 }
 
 function insertIntoKbSide() {
@@ -3852,12 +3928,37 @@ function setRightMode(mode) {
 
 /* ---------------- 视图切换 ---------------- */
 
-/** 统一算栅格：视图决定资料库栏在不在，收起状态决定两栏显隐（Obsidian 式可收起） */
-function applyGrid() {
+function clampPaneWidths() {
+  const vw = window.innerWidth || 1280;
   const showList = state.view === 'convert' && state.panels.list !== false;
   const showAi = state.panels.ai !== false;
   const inConvertKb = state.view === 'convert' && state.rightMode === 'kb';
-  const rightW = inConvertKb && state.rightWide ? '540px' : inConvertKb ? '420px' : '372px';
+  let listW = Math.min(540, Math.max(240, Number(state.panelWidths?.list) || 306));
+  const rightKey = inConvertKb ? 'kbSide' : 'ai';
+  let rightW = inConvertKb && state.rightWide
+    ? Math.max(540, Number(state.panelWidths?.kbSide) || 540)
+    : Math.min(780, Math.max(300, Number(state.panelWidths?.[rightKey]) || (inConvertKb ? 440 : 372)));
+
+  // 确保中间主区域至少保留 340px
+  const maxSideTotal = Math.max(320, vw - 66 - 340);
+  if (showList && showAi && listW + rightW > maxSideTotal) {
+    const over = listW + rightW - maxSideTotal;
+    const takeRight = Math.min(over, Math.max(0, rightW - 300));
+    rightW -= takeRight;
+    listW = Math.max(240, listW - (over - takeRight));
+  } else if (showList && !showAi) {
+    listW = Math.min(listW, maxSideTotal);
+  } else if (!showList && showAi) {
+    rightW = Math.min(rightW, maxSideTotal);
+  }
+  return { listW: Math.round(listW), rightW: Math.round(rightW), rightKey };
+}
+
+/** 统一算栅格：视图决定资料库栏在不在，支持左右拖拽调宽与一键收起 */
+function applyGrid() {
+  const showList = state.view === 'convert' && state.panels.list !== false;
+  const showAi = state.panels.ai !== false;
+  const { listW, rightW } = clampPaneWidths();
   $('#listPane').style.display = state.view === 'convert' ? (showList ? '' : 'none') : 'none';
   $('#aiPane').style.display = showAi ? '' : 'none';
   $('#rightModeBar').hidden = state.view !== 'convert';
@@ -3869,9 +3970,9 @@ function applyGrid() {
     $('#kbSidePanel').hidden = state.rightMode !== 'kb';
   }
   const cols = ['66px'];
-  if (showList) cols.push('306px');
+  if (showList) cols.push(`${listW}px`);
   cols.push('minmax(0, 1fr)');
-  if (showAi) cols.push(rightW);
+  if (showAi) cols.push(`${rightW}px`);
   document.querySelector('.app').style.gridTemplateColumns = cols.join(' ');
   // 顶栏的两个收起按钮：左侧按当前页面控制（转换页=资料库栏，知识库页=目录树，其它页隐藏）
   const lt = $('#tbListToggle');
@@ -4093,6 +4194,7 @@ function bind() {
     const check = e.target.closest('[data-check]');
     const remove = e.target.closest('[data-remove]');
     if (check) {
+      check.blur();
       check.disabled = true;
       check.innerHTML = '<span class="spinner"></span>';
       try {
@@ -4103,17 +4205,25 @@ function bind() {
           ? `发现 ${r.fresh} 条新内容${r.backfill ? `，另有 ${r.backfill} 条旧文补录` : ''}`
           : `暂无新内容（本次抓到 ${r.total ?? 0} 条）`;
         toast(msg, r.fresh ? 'ok' : 'info');
-        loadWatches();
+        await loadWatches();
       } catch (err) {
         toast(err.message, 'err');
         check.disabled = false;
         check.textContent = '立即检查';
       }
+      window.afNative?.focusWindow?.();
+      return;
     }
     if (remove) {
-      if (!confirm('删除这个监控任务？')) return;
-      await api(`/api/watches/${remove.dataset.remove}`, { method: 'DELETE' });
-      loadWatches();
+      remove.blur();
+      try {
+        await api(`/api/watches/${remove.dataset.remove}`, { method: 'DELETE' });
+        await loadWatches();
+        toast('已删除监控任务', 'ok', 1600);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+      window.afNative?.focusWindow?.();
     }
   };
 
@@ -4190,10 +4300,65 @@ function bind() {
     });
   }
 
-  // 窗口变了大小，把便签重新锚定回可见范围
+  // 窗口变了大小，重新夹紧左右栏宽度并锚定便签回可见范围
   window.addEventListener('resize', () => {
+    applyGrid();
     if ((state.todos || []).length) renderTodos();
   });
+
+  // 左右侧栏拖拽调宽
+  const bindResizer = (handleSel, side) => {
+    const handle = $(handleSel);
+    if (!handle) return;
+    handle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startListW = $('#listPane').getBoundingClientRect().width || state.panelWidths.list;
+      const startRightW = $('#aiPane').getBoundingClientRect().width || state.panelWidths.ai;
+      const inKb = state.view === 'convert' && state.rightMode === 'kb';
+      document.body.classList.add('resizing-panes');
+      handle.classList.add('active');
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        if (side === 'left') {
+          state.panelWidths.list = Math.min(540, Math.max(240, Math.round(startListW + dx)));
+        } else {
+          const next = Math.min(780, Math.max(300, Math.round(startRightW - dx)));
+          if (inKb) {
+            state.panelWidths.kbSide = next;
+            state.rightWide = next >= 520;
+            $('#rightWideBtn')?.classList.toggle('on', state.rightWide);
+          } else {
+            state.panelWidths.ai = next;
+          }
+        }
+        applyGrid();
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        document.body.classList.remove('resizing-panes');
+        handle.classList.remove('active');
+        try {
+          localStorage.setItem('afPanelWidths', JSON.stringify(state.panelWidths));
+          localStorage.setItem('af.rightWide', state.rightWide ? '1' : '0');
+        } catch {}
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  };
+  bindResizer('#listResizer', 'left');
+  bindResizer('#aiResizer', 'right');
+
+  // Electron Windows 兜底：点进任意输入框时若输入法焦点被脱离，主动恢复窗口输入焦点
+  document.addEventListener('mousedown', (e) => {
+    const inp = e.target.closest('input, textarea');
+    if (inp && !inp.disabled && !inp.readOnly && window.afNative?.focusWindow) {
+      window.afNative.focusWindow();
+    }
+  }, true);
 
   // 顶栏：两侧面板收起 / 展开、待办、菜单
   $('#tbListToggle').onclick = () => {
@@ -4225,12 +4390,36 @@ function bind() {
   $$('#rightModeBar .rm-tab').forEach((b) => (b.onclick = () => setRightMode(b.dataset.rmode)));
   $('#rightWideBtn').onclick = () => {
     state.rightWide = !state.rightWide;
-    try { localStorage.setItem('af.rightWide', state.rightWide ? '1' : '0'); } catch {}
+    state.panelWidths.kbSide = state.rightWide ? 560 : 420;
+    try {
+      localStorage.setItem('af.rightWide', state.rightWide ? '1' : '0');
+      localStorage.setItem('afPanelWidths', JSON.stringify(state.panelWidths));
+    } catch {}
     $('#rightWideBtn').classList.toggle('on', state.rightWide);
     applyGrid();
   };
   $('#rightWideBtn').classList.toggle('on', state.rightWide);
-  $('#kbSideSelect').onchange = (e) => openKbSideNote(e.target.value);
+  $('#kbSideTreeToggle').onclick = () => {
+    kbSide.treeOpen = !kbSide.treeOpen;
+    applyKbSideTreeOpen();
+  };
+  $('#kbSideFilter').oninput = (e) => {
+    kbSide.filter = e.target.value;
+    if (!kbSide.treeOpen && kbSide.filter.trim()) kbSide.treeOpen = true;
+    renderKbSideTree();
+  };
+  $('#kbSideTree').onclick = (e) => {
+    const dirRow = e.target.closest('[data-side-dir]');
+    if (dirRow) {
+      const k = dirRow.dataset.sideDir;
+      if (kbSide.expanded.has(k)) kbSide.expanded.delete(k);
+      else kbSide.expanded.add(k);
+      renderKbSideTree();
+      return;
+    }
+    const item = e.target.closest('[data-side-path]');
+    if (item) openKbSideNote(item.dataset.sidePath);
+  };
   $('#kbSideRefreshBtn').onclick = () => loadKbSide({ keep: true });
   $('#kbSideNewBtn').onclick = createKbSideNote;
   $('#kbSideInsertBtn').onclick = insertIntoKbSide;

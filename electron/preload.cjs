@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('afNative', {
   edit: (cmd) => ipcRenderer.send('af:edit', String(cmd || '')),
   clipWrite: (text) => ipcRenderer.invoke('af:clip-write', String(text ?? '')),
   clipRead: () => ipcRenderer.invoke('af:clip-read'),
+  focusWindow: () => ipcRenderer.send('af:focus-window'),
   // 开机自启动
   getAutoLaunch: () => ipcRenderer.invoke('af:get-autolaunch'),
   setAutoLaunch: (opts) => ipcRenderer.invoke('af:set-autolaunch', opts || {}),

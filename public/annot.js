@@ -428,7 +428,6 @@
 
   function clearAll() {
     if (!st.items.length) return;
-    if (!confirm('清除这篇的全部批注？')) return;
     pushUndo();
     st.items = [];
     render();

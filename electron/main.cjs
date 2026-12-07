@@ -511,6 +511,15 @@ ipcMain.handle('af:clip-write', (e, text) => {
   return true;
 });
 ipcMain.handle('af:clip-read', () => clipboard.readText());
+ipcMain.on('af:focus-window', (e) => {
+  try {
+    const bw = BrowserWindow.fromWebContents(e.sender);
+    if (bw && !bw.isDestroyed()) {
+      if (!bw.isFocused()) bw.focus();
+      e.sender.focus();
+    }
+  } catch {}
+});
 
 ipcMain.handle('af:get-autolaunch', () => getAutoLaunchInfo());
 ipcMain.handle('af:set-autolaunch', (e, opts) => applyAutoLaunch(opts?.openAtLogin, opts?.startMinimized));
